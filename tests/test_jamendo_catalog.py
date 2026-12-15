@@ -109,6 +109,54 @@ class JamendoCatalogTests(unittest.TestCase):
                 with self.assertRaises(jamendo_catalog.JamendoError):
                     jamendo_catalog._api_get("tracks", {})
 
+    def test_search_page_advances_only_through_rows_it_consumed(self):
+        rows = [
+            {"id": "1", "name": "Allowed one", "artist_name": "Artist",
+             "audio": "https://prod-1.storage.jamendo.com/?trackid=1",
+             "license_ccurl": "https://creativecommons.org/licenses/by/4.0/"},
+            {"id": "2", "name": "Forbidden", "artist_name": "Artist",
+             "audio": "https://prod-1.storage.jamendo.com/?trackid=2",
+             "license_ccurl": "https://creativecommons.org/licenses/by-nc/4.0/"},
+            {"id": "3", "name": "Allowed two", "artist_name": "Artist",
+             "audio": "https://prod-1.storage.jamendo.com/?trackid=3",
+             "license_ccurl": "https://creativecommons.org/licenses/by/4.0/"},
+        ]
+        with patch.object(jamendo_catalog, "_api_get", return_value=rows):
+            tracks, next_offset, has_more = jamendo_catalog.search_tracks_page(
+                "test", limit=1, offset=10
+            )
+        self.assertEqual([item["id"] for item in tracks], ["1"])
+        self.assertEqual(next_offset, 11)
+        self.assertTrue(has_more)
+
+    def test_search_page_scans_through_unlicensed_rows_and_reports_more(self):
+        rows = [
+            {"id": str(i), "name": f"Forbidden {i}", "artist_name": "Artist",
+             "audio": f"https://prod-1.storage.jamendo.com/?trackid={i}",
+             "license_ccurl": "https://creativecommons.org/licenses/by-nc/4.0/"}
+            for i in range(50)
+        ]
+        with patch.object(jamendo_catalog, "_api_get", return_value=rows):
+            tracks, next_offset, has_more = jamendo_catalog.search_tracks_page("test")
+        self.assertEqual(tracks, [])
+        self.assertEqual(next_offset, 50)
+        self.assertTrue(has_more)
+
+    def test_search_page_stops_after_requested_number_of_playable_tracks(self):
+        rows = [
+            {"id": str(i), "name": f"Allowed {i}", "artist_name": "Artist",
+             "audio": f"https://prod-1.storage.jamendo.com/?trackid={i}",
+             "license_ccurl": "https://creativecommons.org/licenses/by/4.0/"}
+            for i in range(1, 5)
+        ]
+        with patch.object(jamendo_catalog, "_api_get", return_value=rows):
+            tracks, next_offset, has_more = jamendo_catalog.search_tracks_page(
+                "test", limit=2
+            )
+        self.assertEqual([item["id"] for item in tracks], ["1", "2"])
+        self.assertEqual(next_offset, 2)
+        self.assertTrue(has_more)
+
     def test_file_download_requires_explicit_operator_approval(self):
         item = {"playback_allowed": True, "audiodownload_allowed": True}
         with patch.dict(os.environ, {"JAMENDO_FILE_DELIVERY_APPROVED": "0"}, clear=False):
