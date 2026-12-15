@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+import time
 from collections import defaultdict, deque
 from pathlib import Path
 
@@ -55,6 +56,8 @@ MAX_QUEUE_PER_CHAT = 25
 playback_queues = defaultdict(deque)
 current_tracks = {}
 queue_locks = defaultdict(asyncio.Lock)
+manual_end_suppression_until = defaultdict(float)
+MANUAL_END_SUPPRESSION_SECONDS = 5.0
 
 
 def trusted_bot_message(message):
@@ -232,14 +235,24 @@ async def show_queue(chat_id):
     await client.send_message(chat_id, "\n".join(lines))
 
 
+async def leave_call_for_manual_transition(chat_id, action):
+    # PyTgCalls may emit stream_end asynchronously when leave_call stops a
+    # source. Ignore that one late event so it cannot advance a new track.
+    manual_end_suppression_until[chat_id] = (
+        time.monotonic() + MANUAL_END_SUPPRESSION_SECONDS
+    )
+    try:
+        await calls.leave_call(chat_id)
+    except Exception:
+        log.exception("Could not leave call while %s in %s", action, chat_id)
+
+
 async def skip_current(chat_id):
     async with queue_locks[chat_id]:
         current = current_tracks.pop(chat_id, None)
         cleanup_item(current)
-        try:
-            await calls.leave_call(chat_id)
-        except Exception:
-            log.exception("Could not leave call while skipping in %s", chat_id)
+        if current:
+            await leave_call_for_manual_transition(chat_id, "skipping")
     await start_next_track(chat_id)
 
 
@@ -251,10 +264,8 @@ async def stop_playback(chat_id):
             cleanup_item(item)
         current = current_tracks.pop(chat_id, None)
         cleanup_item(current)
-        try:
-            await calls.leave_call(chat_id)
-        except Exception:
-            log.exception("Could not leave call while stopping in %s", chat_id)
+        if current:
+            await leave_call_for_manual_transition(chat_id, "stopping")
 
 
 @client.on_message(filters.audio & filters.group)
@@ -334,6 +345,12 @@ async def handle_marked_control(_, message):
 async def on_stream_end(_, update):
     chat_id = update.chat_id
     async with queue_locks[chat_id]:
+        suppress_until = manual_end_suppression_until.get(chat_id, 0.0)
+        if suppress_until > time.monotonic():
+            manual_end_suppression_until.pop(chat_id, None)
+            log.info("Ignored stream_end caused by a manual transition in %s", chat_id)
+            return
+        manual_end_suppression_until.pop(chat_id, None)
         current = current_tracks.pop(chat_id, None)
         cleanup_item(current)
     log.info("Voice-chat stream ended in %s", chat_id)
