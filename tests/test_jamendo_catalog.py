@@ -1,8 +1,24 @@
+import json
 import os
 import unittest
 from unittest.mock import patch
 
 import jamendo_catalog
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+        self.headers = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self, _size=-1):
+        return self.payload
 
 
 class JamendoCatalogTests(unittest.TestCase):
@@ -16,13 +32,15 @@ class JamendoCatalogTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertTrue(jamendo_catalog.license_allows_playback(value))
 
-    def test_noncommercial_nd_and_unknown_licenses_are_rejected(self):
+    def test_noncommercial_nd_unknown_and_lookalike_licenses_are_rejected(self):
         values = [
             "https://creativecommons.org/licenses/by-nc/4.0/",
             "https://creativecommons.org/licenses/by-nd/4.0/",
             "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+            "https://creativecommons.org/licenses/by/4.0/extra",
+            "https://creativecommons.org.evil/licenses/by/4.0/",
+            "https://example.com/licenses/by/4.0/",
             "",
-            "https://example.com/license",
         ]
         for value in values:
             with self.subTest(value=value):
@@ -31,7 +49,7 @@ class JamendoCatalogTests(unittest.TestCase):
     def test_normalise_track_respects_artist_download_flag(self):
         item = jamendo_catalog._normalise_track({
             "id": "123", "name": "Example track", "artist_name": "Example artist",
-            "duration": 215, "audio": "https://stream.example/audio.mp3",
+            "duration": "215", "audio": "https://prod-1.storage.jamendo.com/?trackid=123",
             "audiodownload": "", "audiodownload_allowed": False,
             "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
             "shareurl": "https://www.jamendo.com/track/123",
@@ -39,6 +57,57 @@ class JamendoCatalogTests(unittest.TestCase):
         self.assertTrue(item["playback_allowed"])
         self.assertFalse(item["audiodownload_allowed"])
         self.assertEqual(item["duration"], 215)
+        self.assertEqual(item["shareurl"], "https://www.jamendo.com/track/123")
+
+    def test_invalid_stream_url_is_not_playable(self):
+        item = jamendo_catalog._normalise_track({
+            "id": "123", "name": "Example track", "artist_name": "Example artist",
+            "audio": "http://example.com/audio.mp3",
+            "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+        })
+        self.assertFalse(item["playback_allowed"])
+        self.assertEqual(item["audio"], "")
+
+    def test_missing_backlink_gets_canonical_jamendo_page(self):
+        item = jamendo_catalog._normalise_track({
+            "id": "123", "name": "Example track", "artist_name": "Example artist",
+            "audio": "https://prod-1.storage.jamendo.com/?trackid=123",
+            "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+            "shareurl": "https://example.com/not-the-track",
+        })
+        self.assertEqual(item["shareurl"], "https://www.jamendo.com/track/123")
+
+    def test_search_drops_tracks_without_artist_attribution(self):
+        api_results = [
+            {
+                "id": "123", "name": "No artist", "artist_name": "",
+                "audio": "https://prod-1.storage.jamendo.com/?trackid=123",
+                "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+            },
+            {
+                "id": "124", "name": "Complete track", "artist_name": "Artist",
+                "audio": "https://prod-1.storage.jamendo.com/?trackid=124",
+                "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+            },
+        ]
+        with patch.object(jamendo_catalog, "_api_get", return_value=api_results):
+            results = jamendo_catalog.search_tracks("complete")
+        self.assertEqual([item["id"] for item in results], ["124"])
+
+    def test_fetch_track_rejects_mismatched_api_result(self):
+        with patch.object(jamendo_catalog, "_api_get", return_value=[{
+            "id": "999", "name": "Other track", "artist_name": "Artist",
+            "audio": "https://prod-1.storage.jamendo.com/?trackid=999",
+            "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+        }]):
+            with self.assertRaises(jamendo_catalog.JamendoError):
+                jamendo_catalog.fetch_track("123")
+
+    def test_api_rejects_non_object_response(self):
+        with patch.dict(os.environ, {"JAMENDO_CLIENT_ID": "test-client"}, clear=False):
+            with patch.object(jamendo_catalog, "urlopen", return_value=FakeResponse(b"[]")):
+                with self.assertRaises(jamendo_catalog.JamendoError):
+                    jamendo_catalog._api_get("tracks", {})
 
     def test_file_download_requires_explicit_operator_approval(self):
         item = {"playback_allowed": True, "audiodownload_allowed": True}
