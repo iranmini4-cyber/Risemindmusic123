@@ -123,7 +123,7 @@ async def help_cmd(u,ctx):
         "راهنما:\n• نام آهنگ یا خواننده را برای جست‌وجو بفرست.\n"
         "• مدیر فایل صوتی را در گفت‌وگوی خصوصی ربات می‌فرستد؛ کپشن «آهنگ - خواننده» باشد.\n"
         "• آهنگ‌ها در علاقه‌مندی و پلی‌لیست ذخیره می‌شوند.\n"
-        "• در گروه /queue صف را نشان می‌دهد و /next آهنگ بعدی را ارسال می‌کند.\n"
+        "• در گروه /queue صف را نشان می‌دهد، /next آهنگ بعدی را می‌فرستد و /chatid شناسه گروه را نشان می‌دهد.\n"
         "• کنترل پخش زنده: /pause، /resume، /stop و /volume 50.\n\n"
         "برای پخش زنده باید همراه PyTgCalls روی یک دستگاه جداگانه در همان گروه فعال باشد؛ راه‌اندازی آن در پوشه voicechat-bridge است.",
         reply_markup=menu())
@@ -275,6 +275,13 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text(f"لینک دعوت اختصاصی تو:\nhttps://t.me/{me.username}?start=ref_{uid}")
     elif d=="help":
         await help_cmd(u,ctx)
+
+
+async def chatid_cmd(u,ctx):
+    chat = u.effective_chat
+    if chat is None:
+        return
+    await u.effective_message.reply_text(f"شناسه این گفتگو: {chat.id}")
 
 
 async def queue_cmd(u,ctx):
@@ -433,7 +440,7 @@ def main():
     app.add_error_handler(error_handler)
     for cmd,fn in [
         ("start",start),("help",help_cmd),("search",search_cmd),
-        ("queue",queue_cmd),("next",next_cmd),("pause",pause_cmd),
+        ("queue",queue_cmd),("next",next_cmd),("chatid",chatid_cmd),("pause",pause_cmd),
         ("resume",resume_cmd),("stop",stop_cmd),("volume",volume_cmd),
         ("admin",admin_cmd),("backup",backup_cmd),
     ]:
