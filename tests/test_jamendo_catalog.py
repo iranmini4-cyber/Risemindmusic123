@@ -138,12 +138,12 @@ class JamendoCatalogTests(unittest.TestCase):
             {"id": str(i), "name": f"Forbidden {i}", "artist_name": "Artist",
              "audio": f"https://prod-1.storage.jamendo.com/?trackid={i}",
              "license_ccurl": "https://creativecommons.org/licenses/by-nc/4.0/"}
-            for i in range(50)
+            for i in range(200)
         ]
         with patch.object(jamendo_catalog, "_api_get", return_value=rows):
             tracks, next_offset, has_more = jamendo_catalog.search_tracks_page("test")
         self.assertEqual(tracks, [])
-        self.assertEqual(next_offset, 50)
+        self.assertEqual(next_offset, 200)
         self.assertTrue(has_more)
 
     def test_search_page_stops_after_requested_number_of_playable_tracks(self):
