@@ -1,6 +1,7 @@
 """New Bot: free Telegram Bot API polling edition.
 Live voice-chat streaming is a separate PyTgCalls/MTProto service.
 """
+import asyncio
 import logging
 import os
 import sqlite3
@@ -13,7 +14,7 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, Messa
 from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from catalog_search import beeptunes_search_url, search_spotify_tracks, spotify_search_url
+from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
@@ -98,11 +99,10 @@ def add_track(file_id, file_unique_id, title, artist="", duration=0, added_by=No
 
 
 def menu():
-    return K([[B("🔎 جست‌وجو",callback_data="search"),B("🌐 منابع آنلاین",callback_data="online_search")],
-              [B("🎵 کتابخانه",callback_data="library"),B("❤️ علاقه‌مندی‌ها",callback_data="favs")],
-              [B("📂 پلی‌لیست‌ها",callback_data="pls"),B("🕘 تاریخچه",callback_data="history")],
-              [B("📊 آمار",callback_data="stats"),B("👥 دعوت دوستان",callback_data="invite")],
-              [B("ℹ️ راهنما",callback_data="help")]])
+    return K([[B("🎧 جست‌وجو و پخش",callback_data="search"),B("🎵 کتابخانه",callback_data="library")],
+              [B("❤️ علاقه‌مندی‌ها",callback_data="favs"),B("📂 پلی‌لیست‌ها",callback_data="pls")],
+              [B("🕘 تاریخچه",callback_data="history"),B("📊 آمار",callback_data="stats")],
+              [B("👥 دعوت دوستان",callback_data="invite"),B("ℹ️ راهنما",callback_data="help")]])
 
 
 def track_menu(tid, chat_type):
@@ -123,12 +123,13 @@ async def start(u: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def help_cmd(u,ctx):
     await u.effective_message.reply_text(
-        "راهنما:\n• نام آهنگ یا خواننده را برای جست‌وجو بفرست.\n"
-        "• مدیر فایل صوتی را در گفت‌وگوی خصوصی ربات می‌فرستد؛ کپشن «آهنگ - خواننده» باشد.\n"
-        "• آهنگ‌ها در علاقه‌مندی و پلی‌لیست ذخیره می‌شوند.\n"
-        "• در گروه /queue صف را نشان می‌دهد، /next آهنگ بعدی را می‌فرستد و /chatid شناسه گروه را نشان می‌دهد.\n"
-        "• کنترل پخش زنده: /pause، /resume، /stop و /volume 50.\n\n"
-        "برای پخش زنده باید همراه PyTgCalls روی یک دستگاه جداگانه در همان گروه فعال باشد؛ راه‌اندازی آن در پوشه voicechat-bridge است.",
+        "راهنمای نوا موزیک:\n"
+        "• در گروه بنویس /play نام آهنگ یا خواننده تا کاتالوگ مجاز جست‌وجو شود.\n"
+        "• از نتایج، «پخش در ویس‌چت» را بزن؛ آهنگ به صف واقعی گروه می‌رود و مورد بعدی خودکار پخش می‌شود.\n"
+        "• «ارسال فایل» فقط برای قطعه‌هایی ظاهر می‌شود که اجازه دانلود و تأیید لازم را دارند.\n"
+        "• وضعیت صف: /queue و آهنگ فعلی: /now.\n"
+        "• کنترل مدیر گروه: /skip، /pause، /resume، /stop و /volume 50.\n\n"
+        "پخش زنده به همراه MTProto/PyTgCalls روی یک دستگاه روشن نیاز دارد. حساب همراه باید عضو گروه باشد و برای ساخت تماس جدید مجوز مدیریت ویس‌چت داشته باشد.",
         reply_markup=menu())
 
 
@@ -142,56 +143,68 @@ async def show_list(message, rows, label):
     await message.reply_text(label,reply_markup=K(buttons))
 
 
-async def show_catalog_results(message, query):
+async def show_jamendo_results(message, query):
     query = " ".join((query or "").split())[:100]
     if not query:
-        await message.reply_text("نام آهنگ یا خواننده را بفرست:", reply_markup=menu())
+        await message.reply_text("نام آهنگ یا خواننده را بعد از /play بنویس.")
+        return
+    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await message.reply_text("برای درخواست پخش، دستور /play را داخل همان گروه بفرست.")
+        return
+    if not os.getenv("JAMENDO_CLIENT_ID", "").strip():
+        await message.reply_text("منبع موسیقی مجاز هنوز تنظیم نشده است؛ مدیر باید JAMENDO_CLIENT_ID را در تنظیمات میزبان ثبت کند.")
         return
 
-    local_rows = find_tracks(query, limit=LIMIT)
-    spotify_items, spotify_status = await search_spotify_tracks(query)
-    lines = [f"نتایج جست‌وجو برای «{query}»:", ""]
+    try:
+        results = await asyncio.to_thread(search_tracks, query, 5)
+    except JamendoError as exc:
+        log.warning("Jamendo search failed: %s", exc)
+        await message.reply_text("جست‌وجوی کاتالوگ موسیقی فعلاً در دسترس نیست؛ تنظیمات API را بررسی کن.")
+        return
+
+    if not results:
+        await message.reply_text(
+            f"برای «{query}» در کاتالوگ مجاز فعلی نتیجه‌ای پیدا نشد. "
+            "این منبع بیشتر موسیقی مستقل و Creative Commons دارد و آرشیو کامل آهنگ‌های تجاری ایرانی نیست."
+        )
+        return
 
     buttons = []
-    if local_rows:
-        lines.append("🎵 کتابخانه داخلی نوا موزیک:")
-        for row in local_rows:
-            title = row["title"][:42]
-            artist = (" — " + row["artist"][:20]) if row["artist"] else ""
-            buttons.append([B("🎵 " + title + artist, callback_data=f"track:{row['id']}")])
-    else:
-        lines.append("🎵 در کتابخانه داخلی هنوز موردی پیدا نشد.")
+    lines = [f"نتایج مجاز برای «{query}» در Jamendo:", ""]
+    file_delivery_enabled = os.getenv("JAMENDO_FILE_DELIVERY_APPROVED", "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    for index, item in enumerate(results, start=1):
+        mins, secs = divmod(max(0, item["duration"]), 60)
+        artist = item["artist"] or "هنرمند نامشخص"
+        lines.append(
+            f"{index}. {item['title']} — {artist} ({mins}:{secs:02d})\n"
+            f"مجوز: {item['license_url'] or 'نامشخص'}\n"
+            f"منبع: {item['shareurl'] or 'Jamendo'}"
+        )
+        row = [B("▶️ پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}")]
+        if file_delivery_enabled and item["audiodownload_allowed"]:
+            row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}"))
+        buttons.append(row)
 
-    if spotify_items:
-        lines.extend(["", "🌍 نتایج Spotify:"])
-        for index, item in enumerate(spotify_items, start=1):
-            artist_text = f" — {item['artists']}" if item["artists"] else ""
-            album_text = f" | آلبوم: {item['album']}" if item["album"] else ""
-            lines.append(f"{index}. {item['title']}{artist_text}{album_text}")
-            buttons.append([B("▶ Spotify: " + item["title"][:38], url=item["url"])])
-    elif spotify_status == "rate_limited":
-        lines.extend(["", "Spotify موقتاً محدودیت درخواست اعمال کرده؛ از لینک جست‌وجوی مستقیم استفاده کن."])
-    elif spotify_status == "error":
-        lines.extend(["", "دریافت نتایج زنده Spotify فعلاً ناموفق بود؛ لینک جست‌وجوی مستقیم در دسترس است."])
-    else:
-        lines.extend(["", "برای مشاهده نتایج کامل Spotify، جست‌وجوی مستقیم را باز کن."])
+    lines.extend([
+        "",
+        "پخش فقط برای قطعه‌های دارای مجوز قابل‌قبول فعال شده است.",
+        "ارسال فایل تا زمان تأیید شرایط ارائه فایل در تلگرام غیرفعال می‌ماند."
+    ])
+    await message.reply_text("\n\n".join(lines), reply_markup=K(buttons), disable_web_page_preview=True)
 
-    buttons.append([B("🔎 جست‌وجو در Spotify", url=spotify_search_url(query))])
-    buttons.append([B("🇮🇷 جست‌وجو در بیپ‌تونز", url=beeptunes_search_url(query))])
-    buttons.append([B("⬅️ منو", callback_data="menu")])
 
-    lines.extend(["", "توجه: لینک‌های Spotify و بیپ‌تونز برای کشف و شنیدن/خرید اثرند؛ فایل قابل ارسال به تلگرام محسوب نمی‌شوند.",
-                  "برای ارسال فایل، مدیر باید نسخه‌ای را که اجازه اشتراک‌گذاری آن را دارد به کتابخانه اضافه کند."])
-    await message.reply_text("\n".join(lines), reply_markup=K(buttons), disable_web_page_preview=True)
+async def play_cmd(u,ctx):
+    query = " ".join(ctx.args).strip()
+    if not query:
+        await u.effective_message.reply_text("روش استفاده: /play نام آهنگ یا خواننده")
+        return
+    await show_jamendo_results(u.effective_message, query)
 
 
 async def search_cmd(u,ctx):
-    query=" ".join(ctx.args).strip()
-    if not query:
-        ctx.user_data["searching"]=True
-        await u.effective_message.reply_text("نام آهنگ یا خواننده را بفرست:")
-    else:
-        await show_catalog_results(u.effective_message, query)
+    await play_cmd(u,ctx)
 
 
 async def text_message(u,ctx):
@@ -208,7 +221,7 @@ async def text_message(u,ctx):
         except sqlite3.IntegrityError:
             await u.effective_message.reply_text("این نام قبلاً استفاده شده است.",reply_markup=menu())
         return
-    await show_catalog_results(u.effective_message, value)
+    await show_jamendo_results(u.effective_message, value)
 
 
 async def audio_message(u,ctx):
@@ -239,8 +252,29 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
     if d=="menu":
         await q.message.reply_text("منوی اصلی:",reply_markup=menu())
     elif d=="search" or d=="online_search":
-        ctx.user_data["searching"]=True
-        await q.message.reply_text("نام آهنگ یا خواننده را بفرست:")
+        await q.message.reply_text("در گروه دستور /play نام آهنگ یا خواننده را بفرست.")
+    elif d.startswith("jamplay:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("این دکمه را در گروهی که ربات عضو آن است استفاده کن.")
+        track_id = d.split(":", 1)[1]
+        marker = f"#NAVA_PLAY:JAMENDO:{track_id}:{uid}"
+        entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
+        await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
+        await q.message.reply_text("✅ درخواستت به صف پخش ویس‌چت اضافه شد.")
+    elif d.startswith("jamdown:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("ارسال فایل فقط داخل گروه انجام می‌شود.")
+        track_id = d.split(":", 1)[1]
+        try:
+            item = await asyncio.to_thread(fetch_track, track_id)
+        except JamendoError:
+            return await q.message.reply_text("این آهنگ دیگر در دسترس نیست یا مجوز پخشش تأیید نشد.")
+        if not can_download_track(item):
+            return await q.message.reply_text("ارسال فایل برای این آهنگ مجاز یا فعال نیست.")
+        marker = f"#NAVA_DOWNLOAD:JAMENDO:{track_id}:{uid}"
+        entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
+        await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
+        await q.message.reply_text("درخواست ارسال فایل ثبت شد.")
     elif d=="library":
         await show_list(q.message,find_tracks(""),"کتابخانه آهنگ‌ها:")
     elif d.startswith("track:"):
@@ -331,9 +365,15 @@ async def chatid_cmd(u,ctx):
 
 
 async def queue_cmd(u,ctx):
-    with db() as c:
-        rows=c.execute("SELECT q.position,t.title FROM group_queue q JOIN tracks t ON t.id=q.track_id WHERE q.chat_id=? ORDER BY q.position LIMIT 15",(u.effective_chat.id,)).fetchall()
-    await u.effective_message.reply_text("صف خالی است." if not rows else "صف گروه:\n"+"\n".join(f"{r['position']}. {r['title']}" for r in rows))
+    await send_bridge_control(u, ctx, "queue", require_admin=False)
+
+
+async def now_cmd(u,ctx):
+    await send_bridge_control(u, ctx, "now", require_admin=False)
+
+
+async def skip_cmd(u,ctx):
+    await send_bridge_control(u, ctx, "skip")
 
 
 async def require_group_admin(u,ctx):
@@ -394,9 +434,11 @@ async def next_cmd(u,ctx):
     )
 
 
-async def send_bridge_control(u,ctx,command):
-    if not await require_group_admin(u,ctx):
+async def send_bridge_control(u,ctx,command,require_admin=True):
+    if require_admin and not await require_group_admin(u,ctx):
         return
+    if u.effective_chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return await u.effective_message.reply_text("این دستور فقط داخل گروه قابل استفاده است.")
     marker = f"#NAVA_CTRL:{command}"
     entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
     await ctx.bot.send_message(
@@ -485,9 +527,10 @@ def main():
     app=Application.builder().token(TOKEN).post_init(post_init).build()
     app.add_error_handler(error_handler)
     for cmd,fn in [
-        ("start",start),("help",help_cmd),("search",search_cmd),
-        ("queue",queue_cmd),("next",next_cmd),("chatid",chatid_cmd),("pause",pause_cmd),
-        ("resume",resume_cmd),("stop",stop_cmd),("volume",volume_cmd),
+        ("start",start),("help",help_cmd),("search",search_cmd),("play",play_cmd),
+        ("queue",queue_cmd),("now",now_cmd),("skip",skip_cmd),("next",next_cmd),
+        ("chatid",chatid_cmd),("pause",pause_cmd),("resume",resume_cmd),
+        ("stop",stop_cmd),("volume",volume_cmd),
         ("admin",admin_cmd),("backup",backup_cmd),
     ]:
         app.add_handler(CommandHandler(cmd,fn))
