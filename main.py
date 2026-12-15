@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, Update
+from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, MessageEntity, Update
 from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -121,8 +121,9 @@ async def help_cmd(u,ctx):
         "راهنما:\n• نام آهنگ یا خواننده را برای جست‌وجو بفرست.\n"
         "• مدیر فایل صوتی را در گفت‌وگوی خصوصی ربات می‌فرستد؛ کپشن «آهنگ - خواننده» باشد.\n"
         "• آهنگ‌ها در علاقه‌مندی و پلی‌لیست ذخیره می‌شوند.\n"
-        "• در گروه /queue صف را نشان می‌دهد و /next آهنگ بعدی را ارسال می‌کند.\n\n"
-        "این نسخه فایل صوتی را در چت می‌فرستد؛ پخش زنده ویس‌چت به سرویس جداگانه PyTgCalls نیاز دارد.",
+        "• در گروه /queue صف را نشان می‌دهد و /next آهنگ بعدی را ارسال می‌کند.\n"
+        "• کنترل پخش زنده: /pause، /resume، /stop و /volume 50.\n\n"
+        "برای پخش زنده باید همراه PyTgCalls روی یک دستگاه جداگانه در همان گروه فعال باشد؛ راه‌اندازی آن در پوشه voicechat-bridge است.",
         reply_markup=menu())
 
 
@@ -280,14 +281,30 @@ async def queue_cmd(u,ctx):
     await u.effective_message.reply_text("صف خالی است." if not rows else "صف گروه:\n"+"\n".join(f"{r['position']}. {r['title']}" for r in rows))
 
 
-async def next_cmd(u,ctx):
+async def require_group_admin(u,ctx):
     chat = u.effective_chat
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        return await u.effective_message.reply_text("این دستور فقط داخل گروه قابل استفاده است.")
-    if not owner(u.effective_user.id):
-        member = await ctx.bot.get_chat_member(chat.id, u.effective_user.id)
-        if member.status not in ("administrator", "creator"):
-            return await u.effective_message.reply_text("فقط مدیران گروه می‌توانند آهنگ بعدی را اجرا کنند.")
+    user = u.effective_user
+    if chat is None or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await u.effective_message.reply_text("این دستور فقط داخل گروه قابل استفاده است.")
+        return False
+    if user is not None and owner(user.id):
+        return True
+    try:
+        member = await ctx.bot.get_chat_member(chat.id, user.id)
+    except Exception:
+        log.exception("Could not verify group administrator status")
+        await u.effective_message.reply_text("نتوانستم دسترسی مدیر گروه را بررسی کنم.")
+        return False
+    if member.status not in ("administrator", "creator"):
+        await u.effective_message.reply_text("این دستور فقط برای مدیران گروه فعال است.")
+        return False
+    return True
+
+
+async def next_cmd(u,ctx):
+    if not await require_group_admin(u,ctx):
+        return
+    chat = u.effective_chat
     with db() as c:
         row = c.execute(
             "SELECT q.id AS queue_id,q.user_id AS queued_by,q.position AS queue_position,t.* "
@@ -297,10 +314,17 @@ async def next_cmd(u,ctx):
         ).fetchone()
     if not row:
         return await u.effective_message.reply_text("صف خالی است.")
-    await ctx.bot.send_audio(
-        chat_id=chat.id, audio=row["file_id"], title=row["title"],
-        performer=row["artist"] or None, caption="🎶 " + row["title"],
-    )
+    marker = f"#NAVA_PLAY:{row['queue_id']}"
+    caption = marker + "\\n🎵 " + row["title"]
+    entities = [MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))]
+    try:
+        await ctx.bot.send_audio(
+            chat_id=chat.id, audio=row["file_id"], title=row["title"],
+            performer=row["artist"] or None, caption=caption, caption_entities=entities,
+        )
+    except Exception:
+        log.exception("Failed to send queued track")
+        return await u.effective_message.reply_text("ارسال آهنگ ناموفق بود؛ مورد از صف حذف نشد.")
     with db() as c:
         c.execute("DELETE FROM group_queue WHERE id=?", (row["queue_id"],))
         c.execute(
@@ -310,6 +334,43 @@ async def next_cmd(u,ctx):
         c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?", (row["id"],))
         c.execute("INSERT INTO history(user_id,track_id) VALUES(?,?)",
                   (row["queued_by"] or u.effective_user.id, row["id"]))
+    await u.effective_message.reply_text(
+        "✅ آهنگ به گروه ارسال شد. همراه پخش زنده در صورت فعال بودن، آن را به ویس‌چت منتقل می‌کند."
+    )
+
+
+async def send_bridge_control(u,ctx,command):
+    if not await require_group_admin(u,ctx):
+        return
+    marker = f"#NAVA_CTRL:{command}"
+    entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
+    await ctx.bot.send_message(
+        chat_id=u.effective_chat.id, text=marker, entities=[entity]
+    )
+    await u.effective_message.reply_text(
+        "فرمان کنترل ارسال شد؛ برای اجرا، همراه PyTgCalls باید آنلاین و عضو این گروه باشد."
+    )
+
+
+async def pause_cmd(u,ctx):
+    await send_bridge_control(u,ctx,"pause")
+
+
+async def resume_cmd(u,ctx):
+    await send_bridge_control(u,ctx,"resume")
+
+
+async def stop_cmd(u,ctx):
+    await send_bridge_control(u,ctx,"stop")
+
+
+async def volume_cmd(u,ctx):
+    if not ctx.args or not ctx.args[0].isdigit():
+        return await u.effective_message.reply_text("روش استفاده: /volume 50 (عدد 0 تا 200)")
+    level = int(ctx.args[0])
+    if not 0 <= level <= 200:
+        return await u.effective_message.reply_text("میزان صدا باید بین 0 تا 200 باشد.")
+    await send_bridge_control(u,ctx,f"volume:{level}")
 
 
 async def admin_cmd(u,ctx):
@@ -338,7 +399,12 @@ def main():
     init_db()
     app=Application.builder().token(TOKEN).post_init(post_init).build()
     app.add_error_handler(error_handler)
-    for cmd,fn in [("start",start),("help",help_cmd),("search",search_cmd),("queue",queue_cmd),("next",next_cmd),("admin",admin_cmd)]:
+    for cmd,fn in [
+        ("start",start),("help",help_cmd),("search",search_cmd),
+        ("queue",queue_cmd),("next",next_cmd),("pause",pause_cmd),
+        ("resume",resume_cmd),("stop",stop_cmd),("volume",volume_cmd),
+        ("admin",admin_cmd),
+    ]:
         app.add_handler(CommandHandler(cmd,fn))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.AUDIO,audio_message))
