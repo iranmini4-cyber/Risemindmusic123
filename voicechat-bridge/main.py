@@ -245,7 +245,10 @@ async def skip_current(chat_id):
 
 async def stop_playback(chat_id):
     async with queue_locks[chat_id]:
+        queued_items = list(playback_queues[chat_id])
         playback_queues[chat_id].clear()
+        for item in queued_items:
+            cleanup_item(item)
         current = current_tracks.pop(chat_id, None)
         cleanup_item(current)
         group_call_attempted.discard(chat_id)
