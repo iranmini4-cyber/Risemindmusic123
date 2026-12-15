@@ -9,8 +9,12 @@ from urllib.request import Request, urlopen
 API_BASE = "https://api.jamendo.com/v3.0"
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 _ALLOWED_LICENSE_PATHS = {
+    "/licenses/by/2.0/",
+    "/licenses/by/2.5/",
     "/licenses/by/3.0/",
     "/licenses/by/4.0/",
+    "/licenses/by-sa/2.0/",
+    "/licenses/by-sa/2.5/",
     "/licenses/by-sa/3.0/",
     "/licenses/by-sa/4.0/",
     "/publicdomain/zero/1.0/",
