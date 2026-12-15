@@ -150,27 +150,54 @@ def _api_get(endpoint, params):
     return [item for item in results if isinstance(item, dict)]
 
 
-def search_tracks(query, limit=5):
+def search_tracks_page(query, limit=5, offset=0):
+    """Return one page of playable tracks and the raw Jamendo offset to continue from.
+
+    We scan more raw API results than we display because many tracks may use
+    NC/ND licences that this app intentionally does not accept.
+    """
     query = " ".join((query or "").split())[:100]
     if not query:
-        return []
+        return [], max(0, int(offset or 0)), False
+
+    display_limit = max(1, min(int(limit), 10))
+    raw_limit = 50
+    start = max(0, min(int(offset), 50000))
     results = _api_get("tracks", {
         "search": query,
-        "limit": str(max(1, min(int(limit), 10))),
+        "limit": str(raw_limit),
+        "offset": str(start),
         "type": "single albumtrack",
         "include": "licenses",
         "audioformat": "mp32",
         "audiodlformat": "mp32",
     })
-    tracks = [_normalise_track(item) for item in results]
-    return [
-        item for item in tracks
-        if item["id"].isdigit()
-        and item["title"]
-        and item["artist"]
-        and item["shareurl"]
-        and item["playback_allowed"]
-    ]
+
+    tracks = []
+    consumed = 0
+    for index, raw_item in enumerate(results, start=1):
+        consumed = index
+        item = _normalise_track(raw_item)
+        if (
+            item["id"].isdigit()
+            and item["title"]
+            and item["artist"]
+            and item["shareurl"]
+            and item["playback_allowed"]
+        ):
+            tracks.append(item)
+            if len(tracks) >= display_limit:
+                break
+
+    next_offset = start + consumed
+    has_more = consumed < len(results) or len(results) == raw_limit
+    return tracks, next_offset, has_more
+
+
+def search_tracks(query, limit=5, offset=0):
+    """Backward-compatible list-only search helper."""
+    tracks, _next_offset, _has_more = search_tracks_page(query, limit, offset)
+    return tracks
 
 
 def fetch_track(track_id):
