@@ -164,8 +164,8 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
     elif d.startswith("track:"):
         t=track(int(d.split(":")[1]))
         if t:
-            txt=f"🎵 {t['title']}\\n"
-            if t["artist"]: txt+=f"🎤 {t['artist']}\\n"
+            txt=f"🎵 {t['title']}\n"
+            if t["artist"]: txt+=f"🎤 {t['artist']}\n"
             txt+=f"▶️ {t['plays']} بار ارسال شده است."
             await q.message.reply_text(txt,reply_markup=track_menu(t["id"],chat_type))
         else: await q.message.reply_text("این آهنگ پیدا نشد.")
@@ -175,7 +175,7 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         with db() as c:
             c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?",(tid,))
             c.execute("INSERT INTO history(user_id,track_id) VALUES(?,?)",(uid,tid))
-        await ctx.bot.send_audio(chat_id=q.message.chat_id,audio=t["file_id"],title=t["title"],
+        await ctx.bot.send_audio(chat_id=q.message.chat.id,audio=t["file_id"],title=t["title"],
                                  performer=t["artist"] or None,caption="🎶 "+t["title"])
     elif d.startswith("fav:"):
         tid=int(d.split(":")[1])
@@ -232,10 +232,10 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             users=c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
             tracks=c.execute("SELECT COUNT(*) n FROM tracks").fetchone()["n"]
             plays=c.execute("SELECT COALESCE(SUM(plays),0) n FROM tracks").fetchone()["n"]
-        await q.message.reply_text(f"📊 آمار نوا موزیک\\nکاربران: {users}\\nآهنگ‌ها: {tracks}\\nارسال‌ها: {plays}")
+        await q.message.reply_text(f"📊 آمار نوا موزیک\nکاربران: {users}\nآهنگ‌ها: {tracks}\nارسال‌ها: {plays}")
     elif d=="invite":
         me=await ctx.bot.get_me()
-        await q.message.reply_text(f"لینک دعوت اختصاصی تو:\\nhttps://t.me/{me.username}?start=ref_{uid}")
+        await q.message.reply_text(f"لینک دعوت اختصاصی تو:\nhttps://t.me/{me.username}?start=ref_{uid}")
     elif d=="help":
         await help_cmd(u,ctx)
 
@@ -243,15 +243,15 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
 async def queue_cmd(u,ctx):
     with db() as c:
         rows=c.execute("SELECT q.position,t.title FROM group_queue q JOIN tracks t ON t.id=q.track_id WHERE q.chat_id=? ORDER BY q.position LIMIT 15",(u.effective_chat.id,)).fetchall()
-    await u.effective_message.reply_text("صف خالی است." if not rows else "صف گروه:\\n"+"\\n".join(f"{r['position']}. {r['title']}" for r in rows))
+    await u.effective_message.reply_text("صف خالی است." if not rows else "صف گروه:\n"+"\n".join(f"{r['position']}. {r['title']}" for r in rows))
 
 
 async def next_cmd(u,ctx):
     chat=u.effective_chat.id
     with db() as c:
-        row=c.execute("SELECT q.id,t.* FROM group_queue q JOIN tracks t ON t.id=q.track_id WHERE q.chat_id=? ORDER BY q.position LIMIT 1",(chat,)).fetchone()
+        row=c.execute("SELECT q.id AS queue_id,t.* FROM group_queue q JOIN tracks t ON t.id=q.track_id WHERE q.chat_id=? ORDER BY q.position LIMIT 1",(chat,)).fetchone()
         if row:
-            c.execute("DELETE FROM group_queue WHERE id=?",(row["id"],))
+            c.execute("DELETE FROM group_queue WHERE id=?",(row["queue_id"],))
             c.execute("UPDATE group_queue SET position=position-1 WHERE chat_id=?",(chat,))
             c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?",(row["id"],))
             c.execute("INSERT INTO history(user_id,track_id) VALUES(?,?)",(u.effective_user.id,row["id"]))
@@ -265,7 +265,7 @@ async def admin_cmd(u,ctx):
     with db() as c:
         users=c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
         tracks=c.execute("SELECT COUNT(*) n FROM tracks").fetchone()["n"]
-    await u.effective_message.reply_text(f"پنل مدیریت\\nکاربران: {users}\\nآهنگ‌ها: {tracks}\\nبرای افزودن آهنگ، فایل صوتی را در گفت‌وگوی خصوصی بفرست و کپشن «آهنگ - خواننده» بگذار.")
+    await u.effective_message.reply_text(f"پنل مدیریت\nکاربران: {users}\nآهنگ‌ها: {tracks}\nبرای افزودن آهنگ، فایل صوتی را در گفت‌وگوی خصوصی بفرست و کپشن «آهنگ - خواننده» بگذار.")
 
 
 def main():
