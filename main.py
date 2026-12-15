@@ -6,6 +6,8 @@ import logging
 import os
 import sqlite3
 import tempfile
+import secrets
+import time
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,13 +16,17 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, Messa
 from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks
+from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks_page
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
 DB_PATH = Path(os.getenv("DB_PATH", DEFAULT_DB_PATH))
 OWNERS = {int(x) for x in os.getenv("OWNER_IDS", "").split(",") if x.strip().isdigit()}
 LIMIT = 8
+SEARCH_COOLDOWN_SECONDS = 2.0
+SEARCH_SESSION_TTL = 600
+search_sessions = {}
+search_cooldowns = {}
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("newbot")
 
@@ -143,7 +149,7 @@ async def show_list(message, rows, label):
     await message.reply_text(label,reply_markup=K(buttons))
 
 
-async def show_jamendo_results(message, query):
+async def show_jamendo_results(message, query, offset=0, requester_id=None):
     query = " ".join((query or "").split())[:100]
     if not query:
         await message.reply_text("نام آهنگ یا خواننده را بعد از /play بنویس.")
@@ -155,42 +161,86 @@ async def show_jamendo_results(message, query):
         await message.reply_text("منبع موسیقی مجاز هنوز تنظیم نشده است؛ مدیر باید JAMENDO_CLIENT_ID را در تنظیمات میزبان ثبت کند.")
         return
 
+    if requester_id is None:
+        sender = getattr(message, "from_user", None)
+        requester_id = sender.id if sender else None
+    now = time.monotonic()
+    if requester_id is not None:
+        last_search = search_cooldowns.get(requester_id, 0)
+        if now - last_search < SEARCH_COOLDOWN_SECONDS:
+            await message.reply_text("برای جلوگیری از محدود شدن API، بین جست‌وجوها دو ثانیه فاصله بگذار.")
+            return
+        search_cooldowns[requester_id] = now
+        for user_id, last in list(search_cooldowns.items()):
+            if now - last > 3600:
+                search_cooldowns.pop(user_id, None)
+
     try:
-        results = await asyncio.to_thread(search_tracks, query, 5)
-    except JamendoError as exc:
+        results, next_offset, has_more = await asyncio.to_thread(
+            search_tracks_page, query, 5, offset
+        )
+    except (JamendoError, TypeError, ValueError) as exc:
         log.warning("Jamendo search failed: %s", exc)
         await message.reply_text("جست‌وجوی کاتالوگ موسیقی فعلاً در دسترس نیست؛ تنظیمات API را بررسی کن.")
         return
 
+    buttons = []
     if not results:
-        await message.reply_text(
+        if has_more and requester_id is not None:
+            token = secrets.token_urlsafe(5)
+            search_sessions[token] = {
+                "query": query,
+                "chat_id": message.chat.id,
+                "user_id": requester_id,
+                "created_at": now,
+            }
+            buttons.append([B("🔎 بررسی نتایج بعدی", callback_data=f"jamnext:{token}:{next_offset}")])
+        message_text = (
+            f"در این بخش برای «{query}» قطعه‌ای با مجوز قابل‌قبول پیدا نشد."
+            if has_more else
             f"برای «{query}» در کاتالوگ مجاز فعلی نتیجه‌ای پیدا نشد. "
-            "این منبع بیشتر موسیقی مستقل و Creative Commons دارد و آرشیو کامل آهنگ‌های تجاری ایرانی نیست."
+            "Jamendo بیشتر موسیقی مستقل و Creative Commons دارد و آرشیو کامل آهنگ‌های تجاری ایرانی نیست."
         )
+        await message.reply_text(message_text, reply_markup=K(buttons) if buttons else None)
         return
 
-    buttons = []
     lines = [f"نتایج مجاز برای «{query}» در Jamendo:", ""]
     file_delivery_enabled = os.getenv("JAMENDO_FILE_DELIVERY_APPROVED", "").strip().lower() in {
         "1", "true", "yes", "on"
     }
     for index, item in enumerate(results, start=1):
         mins, secs = divmod(max(0, item["duration"]), 60)
-        artist = item["artist"] or "هنرمند نامشخص"
         lines.append(
-            f"{index}. {item['title']} — {artist} ({mins}:{secs:02d})\n"
-            f"مجوز: {item['license_url'] or 'نامشخص'}\n"
-            f"منبع: {item['shareurl'] or 'Jamendo'}"
+            f"{index}. {item['title']} — {item['artist']} ({mins}:{secs:02d})\n"
+            f"مجوز: {item['license_url']}\n"
+            f"منبع: {item['shareurl']}"
         )
         row = [B("▶️ پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}")]
         if file_delivery_enabled and item["audiodownload_allowed"]:
             row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}"))
         buttons.append(row)
 
+    if has_more and requester_id is not None:
+        for token, session in list(search_sessions.items()):
+            if now - session["created_at"] > SEARCH_SESSION_TTL:
+                search_sessions.pop(token, None)
+        token = secrets.token_urlsafe(5)
+        search_sessions[token] = {
+            "query": query,
+            "chat_id": message.chat.id,
+            "user_id": requester_id,
+            "created_at": now,
+        }
+        if len(search_sessions) > 1000:
+            oldest = sorted(search_sessions, key=lambda key: search_sessions[key]["created_at"])
+            for stale_token in oldest[: len(search_sessions) - 1000]:
+                search_sessions.pop(stale_token, None)
+        buttons.append([B("🔎 نتایج بیشتر", callback_data=f"jamnext:{token}:{next_offset}")])
+
     lines.extend([
         "",
         "پخش فقط برای قطعه‌های دارای مجوز قابل‌قبول فعال شده است.",
-        "ارسال فایل تا زمان تأیید شرایط ارائه فایل در تلگرام غیرفعال می‌ماند."
+        "ارسال فایل تا زمان تأیید کتبی شرایط ارائه فایل در تلگرام غیرفعال می‌ماند."
     ])
     await message.reply_text("\n\n".join(lines), reply_markup=K(buttons), disable_web_page_preview=True)
 
@@ -253,6 +303,23 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("منوی اصلی:",reply_markup=menu())
     elif d=="search" or d=="online_search":
         await q.message.reply_text("در گروه دستور /play نام آهنگ یا خواننده را بفرست.")
+    elif d.startswith("jamnext:"):
+        parts = d.split(":")
+        if len(parts) != 3 or not parts[2].isdigit():
+            return await q.message.reply_text("پیوند صفحهٔ نتایج معتبر نیست.")
+        token, offset_text = parts[1], parts[2]
+        session = search_sessions.get(token)
+        if not session or time.monotonic() - session["created_at"] > SEARCH_SESSION_TTL:
+            search_sessions.pop(token, None)
+            return await q.message.reply_text("این صفحهٔ نتایج منقضی شده است؛ دوباره جست‌وجو کن.")
+        if session["chat_id"] != q.message.chat.id or session["user_id"] != uid:
+            return await q.message.reply_text("این دکمه فقط برای درخواست‌کنندهٔ جست‌وجو فعال است.")
+        await show_jamendo_results(
+            q.message,
+            session["query"],
+            offset=int(offset_text),
+            requester_id=uid,
+        )
     elif d.startswith("jamplay:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("این دکمه را در گروهی که ربات عضو آن است استفاده کن.")
