@@ -3,18 +3,18 @@ import json
 import os
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 API_BASE = "https://api.jamendo.com/v3.0"
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
-_ALLOWED_LICENSES = (
-    "creativecommons.org/licenses/by/3.0/",
-    "creativecommons.org/licenses/by/4.0/",
-    "creativecommons.org/licenses/by-sa/3.0/",
-    "creativecommons.org/licenses/by-sa/4.0/",
-    "creativecommons.org/publicdomain/zero/1.0/",
-)
+_ALLOWED_LICENSE_PATHS = {
+    "/licenses/by/3.0/",
+    "/licenses/by/4.0/",
+    "/licenses/by-sa/3.0/",
+    "/licenses/by-sa/4.0/",
+    "/publicdomain/zero/1.0/",
+}
 
 
 class JamendoError(RuntimeError):
@@ -28,9 +28,58 @@ def _client_id():
     return value
 
 
+def _https_url(value):
+    """Return true only for a well-formed HTTPS URL with a hostname."""
+    try:
+        parts = urlsplit((value or "").strip())
+        return (
+            parts.scheme.lower() == "https"
+            and bool(parts.hostname)
+            and not parts.username
+            and not parts.password
+            and parts.port is None
+        )
+    except ValueError:
+        return False
+
+
+def _track_page_url(value, track_id):
+    """Keep Jamendo's own track backlink, or construct its canonical page."""
+    try:
+        parts = urlsplit((value or "").strip())
+        host = (parts.hostname or "").lower()
+        if (
+            parts.scheme.lower() == "https"
+            and host in {"jamendo.com", "www.jamendo.com", "jamen.do", "www.jamen.do"}
+            and not parts.username
+            and not parts.password
+            and parts.port is None
+        ):
+            return value.strip()
+    except ValueError:
+        pass
+    return f"https://www.jamendo.com/track/{track_id}" if str(track_id).isdigit() else ""
+
+
 def license_allows_playback(license_url):
-    value = (license_url or "").strip().lower().replace("http://", "https://")
-    return any(value.startswith("https://" + prefix) for prefix in _ALLOWED_LICENSES)
+    """Accept only exact CC BY, CC BY-SA or CC0 licence URLs on the CC domain."""
+    try:
+        value = (license_url or "").strip()
+        parts = urlsplit(value)
+        if parts.scheme.lower() == "http":
+            parts = parts._replace(scheme="https")
+        return (
+            parts.scheme.lower() == "https"
+            and parts.hostname == "creativecommons.org"
+            and not parts.username
+            and not parts.password
+            and parts.port is None
+            and not parts.query
+            and not parts.fragment
+            and (parts.path.rstrip("/") + "/") in _ALLOWED_LICENSE_PATHS
+        )
+    except ValueError:
+        return False
 
 
 def file_delivery_is_enabled():
@@ -38,22 +87,25 @@ def file_delivery_is_enabled():
 
 
 def _normalise_track(item):
+    track_id = str(item.get("id") or "").strip()
     license_url = (item.get("license_ccurl") or "").strip()
+    audio = (item.get("audio") or "").strip()
+    artist = (item.get("artist_name") or "").strip()[:160]
     try:
         duration = int(item.get("duration") or 0)
     except (TypeError, ValueError):
         duration = 0
     return {
-        "id": str(item.get("id") or "").strip(),
+        "id": track_id,
         "title": (item.get("name") or "").strip()[:160],
-        "artist": (item.get("artist_name") or "").strip()[:160],
-        "duration": duration,
-        "audio": (item.get("audio") or "").strip(),
+        "artist": artist,
+        "duration": max(0, duration),
+        "audio": audio if _https_url(audio) else "",
         "audiodownload": (item.get("audiodownload") or "").strip(),
         "audiodownload_allowed": item.get("audiodownload_allowed") is True,
         "license_url": license_url,
-        "shareurl": (item.get("shareurl") or item.get("shorturl") or "").strip(),
-        "playback_allowed": license_allows_playback(license_url) and bool((item.get("audio") or "").strip()),
+        "shareurl": _track_page_url(item.get("shareurl") or item.get("shorturl"), track_id),
+        "playback_allowed": license_allows_playback(license_url) and _https_url(audio),
     }
 
 
@@ -86,10 +138,16 @@ def _api_get(endpoint, params):
         raise JamendoError(f"Jamendo API returned HTTP {exc.code}.") from None
     except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
         raise JamendoError("Jamendo API could not be reached or parsed.") from None
-    headers = payload.get("headers") or {}
-    if headers.get("status") != "success":
-        raise JamendoError(headers.get("error_message") or "Jamendo API request failed.")
-    return payload.get("results") or []
+    if not isinstance(payload, dict):
+        raise JamendoError("Jamendo API returned an invalid response.")
+    headers = payload.get("headers")
+    if not isinstance(headers, dict) or headers.get("status") != "success":
+        message = headers.get("error_message") if isinstance(headers, dict) else None
+        raise JamendoError(message or "Jamendo API request failed.")
+    results = payload.get("results") or []
+    if not isinstance(results, list):
+        raise JamendoError("Jamendo API returned an invalid track list.")
+    return [item for item in results if isinstance(item, dict)]
 
 
 def search_tracks(query, limit=5):
@@ -105,7 +163,14 @@ def search_tracks(query, limit=5):
         "audiodlformat": "mp32",
     })
     tracks = [_normalise_track(item) for item in results]
-    return [item for item in tracks if item["id"].isdigit() and item["title"] and item["playback_allowed"]]
+    return [
+        item for item in tracks
+        if item["id"].isdigit()
+        and item["title"]
+        and item["artist"]
+        and item["shareurl"]
+        and item["playback_allowed"]
+    ]
 
 
 def fetch_track(track_id):
@@ -122,8 +187,12 @@ def fetch_track(track_id):
     if not results:
         raise JamendoError("Jamendo track was not found or is no longer available.")
     track = _normalise_track(results[0])
+    if track["id"] != track_id:
+        raise JamendoError("Jamendo returned a different track than requested.")
     if not track["playback_allowed"]:
         raise JamendoError("This track does not have an accepted streaming licence.")
+    if not track["artist"] or not track["shareurl"]:
+        raise JamendoError("Jamendo did not provide the required artist attribution or track backlink.")
     return track
 
 
