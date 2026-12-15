@@ -2,11 +2,15 @@ name: Python checks
 
 on:
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - feat/nava-music-free-bot-20261215
   push:
     branches:
       - main
       - feat/nava-music-free-bot-20261215
+      - feat/nava-music-online-search-20261215
+  workflow_dispatch:
 
 permissions:
   contents: read
