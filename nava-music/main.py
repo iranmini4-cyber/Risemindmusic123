@@ -224,8 +224,8 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             return await q.message.reply_text("افزودن به صف فقط داخل گروه امکان‌پذیر است.")
         tid=int(d.split(":")[1])
         with db() as c:
-            pos=c.execute("SELECT COALESCE(MAX(position),0)+1 n FROM group_queue WHERE chat_id=?",(q.message.chat_id,)).fetchone()["n"]
-            c.execute("INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",(q.message.chat_id,uid,tid,pos))
+            pos=c.execute("SELECT COALESCE(MAX(position),0)+1 n FROM group_queue WHERE chat_id=?",(q.message.chat.id,)).fetchone()["n"]
+            c.execute("INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",(q.message.chat.id,uid,tid,pos))
         await q.message.reply_text(f"✅ به صف گروه اضافه شد؛ جایگاه {pos}.")
     elif d=="stats":
         with db() as c:
