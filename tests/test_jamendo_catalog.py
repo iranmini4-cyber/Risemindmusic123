@@ -24,7 +24,11 @@ class FakeResponse:
 class JamendoCatalogTests(unittest.TestCase):
     def test_allowed_licenses_are_cc_by_cc_by_sa_or_cc0(self):
         values = [
+            "https://creativecommons.org/licenses/by/2.0/",
+            "https://creativecommons.org/licenses/by/2.5/",
             "https://creativecommons.org/licenses/by/4.0/",
+            "http://creativecommons.org/licenses/by-sa/2.0/",
+            "http://creativecommons.org/licenses/by-sa/2.5/",
             "http://creativecommons.org/licenses/by-sa/3.0/",
             "https://creativecommons.org/publicdomain/zero/1.0/",
         ]
