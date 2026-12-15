@@ -65,7 +65,7 @@ async def play_marked_audio(_, message):
     if not trusted_bot_message(message) or not allowed_chat(message.chat.id):
         return
     caption = message.caption or ""
-    if not re.search(r"#NAVA_PLAY:\\d+", caption):
+    if not re.search(r"#NAVA_PLAY:\d+", caption):
         return
 
     audio = message.audio
@@ -94,7 +94,7 @@ async def handle_marked_control(_, message):
     if not trusted_bot_message(message) or not allowed_chat(message.chat.id):
         return
     text = (message.text or "").strip()
-    match = re.fullmatch(r"#NAVA_CTRL:(pause|resume|stop|volume:(\\d+))", text)
+    match = re.fullmatch(r"#NAVA_CTRL:(pause|resume|stop|volume:(\d+))", text)
     if not match:
         return
 
