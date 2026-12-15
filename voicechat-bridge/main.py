@@ -186,7 +186,7 @@ async def enqueue_jamendo(chat_id, track_id, requester_id):
 
 
 async def deliver_jamendo_file(chat_id, track_id, requester_id):
-    target = MEDIA_DIR / f"jamendo-{track_id}-{requester_id}.mp3"
+    target = MEDIA_DIR / f"jamendo-{track_id}-{requester_id}-{os.urandom(8).hex()}.mp3"
     try:
         item, path = await asyncio.to_thread(download_track_file, track_id, target)
         await client.send_audio(
