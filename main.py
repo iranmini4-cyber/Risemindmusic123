@@ -317,7 +317,7 @@ async def next_cmd(u,ctx):
     if not row:
         return await u.effective_message.reply_text("صف خالی است.")
     marker = f"#NAVA_PLAY:{row['queue_id']}"
-    caption = marker + "\\n🎵 " + row["title"]
+    caption = marker + "\n🎵 " + row["title"]
     entities = [MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))]
     try:
         await ctx.bot.send_audio(
