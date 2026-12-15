@@ -129,7 +129,7 @@ async def start_next_track(chat_id):
                     source_lines.append(share_url)
                 await client.send_message(
                     chat_id,
-                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}\n" + "\\n".join(source_lines),
+                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}\n" + "\n".join(source_lines),
                     disable_web_page_preview=True,
                 )
                 log.info("Started %s in voice chat %s", title, chat_id)
