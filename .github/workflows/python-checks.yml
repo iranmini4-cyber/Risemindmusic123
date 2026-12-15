@@ -60,5 +60,5 @@ jobs:
           cache-dependency-path: voicechat-bridge/requirements.txt
       - name: Install voice-chat dependencies
         run: python -m pip install --disable-pip-version-check -r voicechat-bridge/requirements.txt
-      - name: Import Pyrogram, PyTgCalls and native bindings
-        run: python -c "import pyrogram, pytgcalls, ntgcalls; from pyrogram.raw.functions.phone import CreateGroupCall; import jamendo_catalog; print('voice-chat and Jamendo dependencies imported')"
+      - name: Verify PyTgCalls runtime API and import dependencies
+        run: python -c "import inspect, pyrogram, pytgcalls, ntgcalls; from pytgcalls import PyTgCalls, filters; import jamendo_catalog; assert inspect.iscoroutinefunction(PyTgCalls.run); assert inspect.iscoroutinefunction(PyTgCalls.play); assert callable(filters.stream_end); assert all(callable(getattr(PyTgCalls, name, None)) for name in ('pause', 'resume', 'leave_call', 'change_volume_call', 'on_update')); print('PyTgCalls async lifecycle and control API verified')"
