@@ -4,6 +4,8 @@ Live voice-chat streaming is a separate PyTgCalls/MTProto service.
 import logging
 import os
 import sqlite3
+import tempfile
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -379,7 +381,37 @@ async def admin_cmd(u,ctx):
     with db() as c:
         users=c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
         tracks=c.execute("SELECT COUNT(*) n FROM tracks").fetchone()["n"]
-    await u.effective_message.reply_text(f"پنل مدیریت\nکاربران: {users}\nآهنگ‌ها: {tracks}\nبرای افزودن آهنگ، فایل صوتی را در گفت‌وگوی خصوصی بفرست و کپشن «آهنگ - خواننده» بگذار.")
+        queue=c.execute("SELECT COUNT(*) n FROM group_queue").fetchone()["n"]
+    await u.effective_message.reply_text(
+        f"پنل مدیریت\\nکاربران: {users}\\nآهنگ‌ها: {tracks}\\nموارد صف: {queue}\\n"
+        "برای افزودن آهنگ، فایل صوتی را در گفت‌وگوی خصوصی بفرست و کپشن «آهنگ - خواننده» بگذار.\\n"
+        "برای دریافت نسخه پشتیبان پایگاه داده در همین گفت‌وگوی خصوصی /backup را اجرا کن."
+    )
+
+
+async def backup_cmd(u,ctx):
+    user = u.effective_user
+    if user is None or not owner(user.id):
+        return await u.effective_message.reply_text("این دستور فقط برای مدیر اصلی فعال است.")
+    if u.effective_chat.type != ChatType.PRIVATE:
+        return await u.effective_message.reply_text("برای امنیت، /backup را در گفت‌وگوی خصوصی ربات اجرا کن.")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    backup_path = Path(tempfile.gettempdir()) / f"new_bot_backup_{user.id}_{stamp}.sqlite3"
+    try:
+        with sqlite3.connect(DB_PATH) as source, sqlite3.connect(backup_path) as target:
+            source.backup(target)
+        with backup_path.open("rb") as backup_file:
+            await ctx.bot.send_document(
+                chat_id=user.id,
+                document=backup_file,
+                filename=backup_path.name,
+                caption="نسخه پشتیبان پایگاه داده ربات جدید",
+            )
+    except Exception:
+        log.exception("Database backup failed")
+        await u.effective_message.reply_text("ساخت نسخه پشتیبان ناموفق بود.")
+    finally:
+        backup_path.unlink(missing_ok=True)
 
 
 async def post_init(app):
@@ -403,7 +435,7 @@ def main():
         ("start",start),("help",help_cmd),("search",search_cmd),
         ("queue",queue_cmd),("next",next_cmd),("pause",pause_cmd),
         ("resume",resume_cmd),("stop",stop_cmd),("volume",volume_cmd),
-        ("admin",admin_cmd),
+        ("admin",admin_cmd),("backup",backup_cmd),
     ]:
         app.add_handler(CommandHandler(cmd,fn))
     app.add_handler(CallbackQueryHandler(callback))
