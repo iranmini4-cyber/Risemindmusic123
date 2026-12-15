@@ -31,6 +31,8 @@ log = logging.getLogger("new-bot-voicechat")
 
 if not API_ID or not API_HASH:
     raise SystemExit("Set API_ID and API_HASH from my.telegram.org before starting the companion.")
+if not ALLOWED_CHAT_IDS:
+    raise SystemExit("Set ALLOWED_CHAT_IDS to one or more group IDs. Use /chatid in each group first.")
 
 # This is a USER account session, not the BotFather token.
 # First start asks for the phone number, Telegram login code and 2FA password if enabled.
@@ -48,7 +50,7 @@ def trusted_bot_message(message):
 
 
 def allowed_chat(chat_id):
-    return not ALLOWED_CHAT_IDS or chat_id in ALLOWED_CHAT_IDS
+    return chat_id in ALLOWED_CHAT_IDS
 
 
 def cleanup_media(chat_id):
