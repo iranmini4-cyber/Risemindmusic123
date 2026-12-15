@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 import tempfile
+from urllib.parse import quote
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,7 +15,8 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, Messa
 from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks
+from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks as search_jamendo_tracks
+from soundcloud_catalog import SoundCloudError, configured as soundcloud_configured, search_tracks as search_soundcloud_tracks
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
@@ -143,7 +145,7 @@ async def show_list(message, rows, label):
     await message.reply_text(label,reply_markup=K(buttons))
 
 
-async def show_jamendo_results(message, query):
+async def show_music_results(message, query):
     query = " ".join((query or "").split())[:100]
     if not query:
         await message.reply_text("نام آهنگ یا خواننده را بعد از /play بنویس.")
@@ -151,46 +153,75 @@ async def show_jamendo_results(message, query):
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         await message.reply_text("برای درخواست پخش، دستور /play را داخل همان گروه بفرست.")
         return
-    if not os.getenv("JAMENDO_CLIENT_ID", "").strip():
-        await message.reply_text("منبع موسیقی مجاز هنوز تنظیم نشده است؛ مدیر باید JAMENDO_CLIENT_ID را در تنظیمات میزبان ثبت کند.")
-        return
 
-    try:
-        results = await asyncio.to_thread(search_tracks, query, 5)
-    except JamendoError as exc:
-        log.warning("Jamendo search failed: %s", exc)
-        await message.reply_text("جست‌وجوی کاتالوگ موسیقی فعلاً در دسترس نیست؛ تنظیمات API را بررسی کن.")
-        return
+    jamendo_items = []
+    soundcloud_items = []
+    errors = []
+    if os.getenv("JAMENDO_CLIENT_ID", "").strip():
+        try:
+            jamendo_items = await asyncio.to_thread(search_jamendo_tracks, query, 5)
+        except JamendoError as exc:
+            log.warning("Jamendo search failed: %s", exc)
+            errors.append("Jamendo فعلاً پاسخ نداد.")
+    if soundcloud_configured():
+        try:
+            soundcloud_items = await asyncio.to_thread(search_soundcloud_tracks, query, 5)
+        except SoundCloudError as exc:
+            log.warning("SoundCloud search failed: %s", exc)
+            errors.append("SoundCloud فعلاً پاسخ نداد.")
 
-    if not results:
+    if not os.getenv("JAMENDO_CLIENT_ID", "").strip() and not soundcloud_configured():
         await message.reply_text(
-            f"برای «{query}» در کاتالوگ مجاز فعلی نتیجه‌ای پیدا نشد. "
-            "این منبع بیشتر موسیقی مستقل و Creative Commons دارد و آرشیو کامل آهنگ‌های تجاری ایرانی نیست."
+            "هیچ منبع آنلاین هنوز تنظیم نشده است. مدیر باید شناسه Jamendo یا کلیدهای API برنامه SoundCloud را در تنظیمات امن ربات و همراه ثبت کند."
         )
+        return
+
+    if not jamendo_items and not soundcloud_items:
+        explanation = (
+            f"برای «{query}» در منابع مجاز فعلی نتیجه‌ای پیدا نشد. "
+            "Jamendo بیشتر موسیقی مستقل و Creative Commons دارد و SoundCloud هم فقط قطعه‌های قابل پخش عمومی را برمی‌گرداند."
+        )
+        if errors:
+            explanation += "\n" + " ".join(errors)
+        await message.reply_text(explanation)
         return
 
     buttons = []
-    lines = [f"نتایج مجاز برای «{query}» در Jamendo:", ""]
-    file_delivery_enabled = os.getenv("JAMENDO_FILE_DELIVERY_APPROVED", "").strip().lower() in {
-        "1", "true", "yes", "on"
-    }
-    for index, item in enumerate(results, start=1):
-        mins, secs = divmod(max(0, item["duration"]), 60)
-        artist = item["artist"] or "هنرمند نامشخص"
-        lines.append(
-            f"{index}. {item['title']} — {artist} ({mins}:{secs:02d})\n"
-            f"مجوز: {item['license_url'] or 'نامشخص'}\n"
-            f"منبع: {item['shareurl'] or 'Jamendo'}"
-        )
-        row = [B("▶️ پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}")]
-        if file_delivery_enabled and item["audiodownload_allowed"]:
-            row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}"))
-        buttons.append(row)
+    lines = [f"نتایج جست‌وجو برای «{query}»:", ""]
 
+    if jamendo_items:
+        lines.append("🟢 Jamendo — موسیقی دارای مجوزهای CC پذیرفته‌شده:")
+        file_delivery_enabled = os.getenv("JAMENDO_FILE_DELIVERY_APPROVED", "").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        for index, item in enumerate(jamendo_items, start=1):
+            mins, secs = divmod(max(0, item["duration"]), 60)
+            artist = item["artist"] or "هنرمند نامشخص"
+            lines.append(
+                f"{index}. {item['title']} — {artist} ({mins}:{secs:02d})\n"
+                f"مجوز: {item['license_url'] or 'نامشخص'}\n"
+                f"منبع: {item['shareurl'] or 'Jamendo'}"
+            )
+            row = [B("▶️ پخش Jamendo در ویس‌چت", callback_data=f"jamplay:{item['id']}")]
+            if file_delivery_enabled and item["audiodownload_allowed"]:
+                row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}"))
+            buttons.append(row)
+
+    if soundcloud_items:
+        lines.extend(["", "🟠 SoundCloud — قطعه‌های دارای وضعیت playable:"])
+        for index, item in enumerate(soundcloud_items, start=1):
+            artist = item["artist"] or "هنرمند نامشخص"
+            mins, secs = divmod(max(0, item["duration"]) // 1000, 60)
+            lines.append(f"{index}. {item['title']} — {artist} ({mins}:{secs:02d})\n{item['permalink_url']}")
+            encoded_id = quote(item["id"], safe="")
+            buttons.append([B("▶️ پخش SoundCloud در ویس‌چت", callback_data=f"scplay:{encoded_id}")])
+
+    if errors:
+        lines.extend(["", "هشدار منبع: " + " ".join(errors)])
     lines.extend([
         "",
-        "پخش فقط برای قطعه‌های دارای مجوز قابل‌قبول فعال شده است.",
-        "ارسال فایل تا زمان تأیید شرایط ارائه فایل در تلگرام غیرفعال می‌ماند."
+        "پخش از لینک رسمی استریم و با رعایت مجوز و محدودیت هر منبع انجام می‌شود.",
+        "ارسال فایل فقط برای Jamendo و فقط پس از اجازهٔ هنرمند و تأیید کتبی شرایط API فعال می‌شود."
     ])
     await message.reply_text("\n\n".join(lines), reply_markup=K(buttons), disable_web_page_preview=True)
 
@@ -200,7 +231,7 @@ async def play_cmd(u,ctx):
     if not query:
         await u.effective_message.reply_text("روش استفاده: /play نام آهنگ یا خواننده")
         return
-    await show_jamendo_results(u.effective_message, query)
+    await show_music_results(u.effective_message, query)
 
 
 async def search_cmd(u,ctx):
@@ -221,7 +252,7 @@ async def text_message(u,ctx):
         except sqlite3.IntegrityError:
             await u.effective_message.reply_text("این نام قبلاً استفاده شده است.",reply_markup=menu())
         return
-    await show_jamendo_results(u.effective_message, value)
+    await show_music_results(u.effective_message, value)
 
 
 async def audio_message(u,ctx):
@@ -253,6 +284,14 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("منوی اصلی:",reply_markup=menu())
     elif d=="search" or d=="online_search":
         await q.message.reply_text("در گروه دستور /play نام آهنگ یا خواننده را بفرست.")
+    elif d.startswith("scplay:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("این دکمه را در همان گروه استفاده کن.")
+        encoded_id = d.split(":", 1)[1]
+        marker = f"#NAVA_PLAY:SOUNDCLOUD:{encoded_id}:{uid}"
+        entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
+        await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
+        await q.message.reply_text("✅ درخواست پخش SoundCloud به صف ویس‌چت اضافه شد.")
     elif d.startswith("jamplay:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("این دکمه را در گروهی که ربات عضو آن است استفاده کن.")
