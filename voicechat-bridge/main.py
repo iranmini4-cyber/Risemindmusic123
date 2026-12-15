@@ -24,6 +24,7 @@ from jamendo_catalog import (  # noqa: E402
     download_track_file,
     fetch_track,
 )
+from soundcloud_catalog import SoundCloudError, resolve_track as resolve_soundcloud_track  # noqa: E402
 
 API_ID = int(os.getenv("API_ID", "0"))
 API_HASH = os.getenv("API_HASH", "").strip()
@@ -119,10 +120,12 @@ async def start_next_track(chat_id):
                 title = item.get("title") or "آهنگ"
                 artist = item.get("artist") or ""
                 artist_text = f" — {artist}" if artist else ""
-                provider = "Jamendo" if item.get("kind") == "jamendo" else "کتابخانه نوا موزیک"
+                provider = {"jamendo": "Jamendo", "soundcloud": "SoundCloud"}.get(item.get("kind"), "کتابخانه نوا موزیک")
                 share_url = item.get("shareurl") or ""
                 licence_url = item.get("license_url") or ""
                 source_lines = [f"منبع: {provider}"]
+                if item.get("artist"):
+                    source_lines.append(f"هنرمند: {item['artist']}")
                 if licence_url:
                     source_lines.append(f"مجوز: {licence_url}")
                 if share_url:
@@ -292,6 +295,27 @@ async def handle_marked_control(_, message):
         return
     text = (message.text or "").strip()
     chat_id = message.chat.id
+
+    soundcloud_match = re.fullmatch(r"#NAVA_PLAY:SOUNDCLOUD:([A-Za-z0-9%._-]+):(\d+)", text)
+    if soundcloud_match:
+        encoded_track_id = soundcloud_match.group(1)
+        try:
+            item = await asyncio.to_thread(resolve_soundcloud_track, encoded_track_id)
+        except SoundCloudError as exc:
+            log.warning("SoundCloud track %s unavailable: %s", encoded_track_id, exc)
+            await client.send_message(chat_id, "این قطعه در SoundCloud دیگر قابل پخش نیست یا دسترسی آن محدود شده است.")
+            return
+        await enqueue_item(chat_id, {
+            "kind": "soundcloud",
+            "track_id": encoded_track_id,
+            "requester_id": int(soundcloud_match.group(2)),
+            "title": item["title"],
+            "artist": item["artist"],
+            "duration": item["duration"],
+            "audio": item["audio"],
+            "shareurl": item["permalink_url"],
+        })
+        return
 
     play_match = re.fullmatch(r"#NAVA_PLAY:JAMENDO:(\d+):(\d+)", text)
     if play_match:
