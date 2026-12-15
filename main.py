@@ -185,16 +185,13 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None):
         return
 
     buttons = []
+    search_token = (
+        create_search_session(query, message.chat.id, requester_id, now)
+        if requester_id is not None else None
+    )
     if not results:
-        if has_more and requester_id is not None:
-            token = secrets.token_urlsafe(5)
-            search_sessions[token] = {
-                "query": query,
-                "chat_id": message.chat.id,
-                "user_id": requester_id,
-                "created_at": now,
-            }
-            buttons.append([B("🔎 بررسی نتایج بعدی", callback_data=f"jamnext:{token}:{next_offset}")])
+        if has_more and search_token:
+            buttons.append([B("🔎 بررسی نتایج بعدی", callback_data=f"jamnext:{search_token}:{next_offset}")])
         message_text = (
             f"در این بخش برای «{query}» قطعه‌ای با مجوز قابل‌قبول پیدا نشد."
             if has_more else
@@ -216,26 +213,12 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None):
             f"منبع: {item['shareurl']}"
         )
         row = [B("▶️ پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}")]
-        if file_delivery_enabled and item["audiodownload_allowed"]:
-            row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}"))
+        if file_delivery_enabled and item["audiodownload_allowed"] and search_token:
+            row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}:{search_token}"))
         buttons.append(row)
 
-    if has_more and requester_id is not None:
-        for token, session in list(search_sessions.items()):
-            if now - session["created_at"] > SEARCH_SESSION_TTL:
-                search_sessions.pop(token, None)
-        token = secrets.token_urlsafe(5)
-        search_sessions[token] = {
-            "query": query,
-            "chat_id": message.chat.id,
-            "user_id": requester_id,
-            "created_at": now,
-        }
-        if len(search_sessions) > 1000:
-            oldest = sorted(search_sessions, key=lambda key: search_sessions[key]["created_at"])
-            for stale_token in oldest[: len(search_sessions) - 1000]:
-                search_sessions.pop(stale_token, None)
-        buttons.append([B("🔎 نتایج بیشتر", callback_data=f"jamnext:{token}:{next_offset}")])
+    if has_more and search_token:
+        buttons.append([B("🔎 نتایج بیشتر", callback_data=f"jamnext:{search_token}:{next_offset}")])
 
     lines.extend([
         "",
@@ -243,6 +226,24 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None):
         "ارسال فایل تا زمان تأیید کتبی شرایط ارائه فایل در تلگرام غیرفعال می‌ماند."
     ])
     await message.reply_text("\n\n".join(lines), reply_markup=K(buttons), disable_web_page_preview=True)
+
+
+def create_search_session(query, chat_id, user_id, now):
+    for token, session in list(search_sessions.items()):
+        if now - session["created_at"] > SEARCH_SESSION_TTL:
+            search_sessions.pop(token, None)
+    token = secrets.token_urlsafe(5)
+    search_sessions[token] = {
+        "query": query,
+        "chat_id": chat_id,
+        "user_id": user_id,
+        "created_at": now,
+    }
+    if len(search_sessions) > 1000:
+        oldest = sorted(search_sessions, key=lambda key: search_sessions[key]["created_at"])
+        for stale_token in oldest[: len(search_sessions) - 1000]:
+            search_sessions.pop(stale_token, None)
+    return token
 
 
 async def play_cmd(u,ctx):
@@ -331,14 +332,23 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
     elif d.startswith("jamdown:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("ارسال فایل فقط داخل گروه انجام می‌شود.")
-        track_id = d.split(":", 1)[1]
+        parts = d.split(":")
+        if len(parts) != 3 or not parts[1].isdigit():
+            return await q.message.reply_text("درخواست ارسال فایل معتبر نیست.")
+        track_id, token = parts[1], parts[2]
+        session = search_sessions.get(token)
+        if not session or time.monotonic() - session["created_at"] > SEARCH_SESSION_TTL:
+            search_sessions.pop(token, None)
+            return await q.message.reply_text("مهلت این درخواست تمام شده؛ دوباره آهنگ را جست‌وجو کن.")
+        if session["chat_id"] != q.message.chat.id or session["user_id"] != uid:
+            return await q.message.reply_text("فقط درخواست‌کنندهٔ اصلی می‌تواند فایل این نتیجه را دریافت کند.")
         try:
             item = await asyncio.to_thread(fetch_track, track_id)
         except JamendoError:
             return await q.message.reply_text("این آهنگ دیگر در دسترس نیست یا مجوز پخشش تأیید نشد.")
         if not can_download_track(item):
             return await q.message.reply_text("ارسال فایل برای این آهنگ مجاز یا فعال نیست.")
-        marker = f"#NAVA_DOWNLOAD:JAMENDO:{track_id}:{uid}"
+        marker = f"#NAVA_DOWNLOAD:JAMENDO:{track_id}:{session['user_id']}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
         await q.message.reply_text("درخواست ارسال فایل ثبت شد.")
