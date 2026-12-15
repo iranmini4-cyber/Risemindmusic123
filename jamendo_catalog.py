@@ -165,7 +165,7 @@ def search_tracks_page(query, limit=5, offset=0):
         return [], max(0, int(offset or 0)), False
 
     display_limit = max(1, min(int(limit), 10))
-    raw_limit = 50
+    raw_limit = 200
     start = max(0, min(int(offset), 50000))
     results = _api_get("tracks", {
         "search": query,
