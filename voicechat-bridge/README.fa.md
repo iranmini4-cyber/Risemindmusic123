@@ -4,56 +4,65 @@
 
 ## پیش‌نیازها
 
-- گوشی اندرویدی ۶۴ بیتی و اینترنت پایدار
-- حساب تلگرام معمولی که عضو گروه هدف باشد و اجازه ورود/صحبت در ویس‌چت داشته باشد
-- ربات اصلی عضو گروه باشد
+- گوشی Android 64-bit و اینترنت پایدار
+- حساب عادی تلگرام که عضو گروه هدف باشد و اجازه ورود به ویس‌چت داشته باشد
+- ربات اصلی در همان گروه عضو باشد
 - API ID و API Hash از [my.telegram.org](https://my.telegram.org)
 - Termux به‌همراه Debian در proot-distro؛ نسخهٔ خالص Termux از کتابخانه‌های باینری glibc استفاده نمی‌کند
 
 ## نصب روی گوشی
 
-۱. Termux را از منبع رسمی F-Droid نصب کن؛ از نسخه‌های قدیمی Play Store استفاده نکن.
+۱. Termux را از منبع معتبر مانند F-Droid یا صفحه رسمی GitHub پروژه نصب کن؛ از نسخه‌های قدیمی Play Store استفاده نکن.
 
-۲. در Termux:
-```bash
-pkg update && pkg upgrade -y
-pkg install proot-distro -y
-proot-distro install debian
-proot-distro login debian
-```
+۲. در برنامه Termux:
+
+    pkg update && pkg upgrade -y
+    pkg install proot-distro -y
+    proot-distro install debian
+    proot-distro login debian
 
 ۳. داخل محیط Debian:
-```bash
-apt update
-apt install -y python3 python3-pip ffmpeg git
-git clone -b feat/nava-music-free-bot-20261215 https://github.com/iranmini4-cyber/Risemindmusic123.git
-cd Risemindmusic123/voicechat-bridge
-python3 -m pip install --break-system-packages -r requirements.txt
-```
 
-۴. متغیرها را در همان نشست تنظیم کن:
-```bash
-export API_ID='عدد API ID'
-export API_HASH='API HASH'
-export BOT_USERNAME='NavaMusicOfficialBot'
-# اختیاری؛ شناسه گروه‌ها را با کاما جدا کن
-export ALLOWED_CHAT_IDS='-1001234567890'
-```
+    apt update
+    apt install -y python3 python3-pip python3-venv ffmpeg git
+    git clone -b feat/nava-music-free-bot-20261215 https://github.com/iranmini4-cyber/Risemindmusic123.git
+    cd Risemindmusic123/voicechat-bridge
+    python3 -m venv .venv
+    . .venv/bin/activate
+    python -m pip install --upgrade pip
+    python -m pip install -r requirements.txt
+
+۴. مقادیر را در همان نشست Debian تنظیم کن:
+
+    export API_ID="عدد API ID"
+    export API_HASH="API HASH"
+    export BOT_USERNAME="NavaMusicOfficialBot"
+    # اختیاری؛ شناسه گروه‌ها را با کاما جدا کن
+    export ALLOWED_CHAT_IDS="-1001234567890"
 
 ۵. اجرا:
-```bash
-python3 main.py
-```
 
-در اولین اجرا، شماره تلفن حساب معمولی، کد ورود تلگرام و در صورت فعال بودن رمز دومرحله‌ای درخواست می‌شود. نشست در فایل محلی `new_bot_voice.session` ذخیره می‌شود. این فایل را به هیچ‌کس نده و داخل GitHub یا چت بارگذاری نکن.
+    python main.py
 
-برای زنده ماندن پردازش هنگام خاموش بودن صفحه، قبل از خروج از Termux دستور `termux-wake-lock` را در خود Termux اجرا کن. محدودیت‌های باتری و اینترنت گوشی همچنان ممکن است باعث قطع پخش شود.
+در اولین اجرا، شماره تلفن حساب عادی، کد ورود تلگرام و در صورت فعال بودن رمز دومرحله‌ای درخواست می‌شود. نشست در فایل محلی `new_bot_voice.session` ذخیره می‌شود. این فایل را به هیچ‌کس نده و داخل GitHub یا چت بارگذاری نکن.
+
+## فعال نگه‌داشتن در Android
+
+- در تنظیمات Android، برای Termux محدودیت Battery Optimization را خاموش کن یا آن را روی Unrestricted قرار بده.
+- برای جلوگیری از خواب CPU، می‌توانی Termux:API را از همان منبع نصب کنی. در Termux میزبان (نه Debian) دستورهای زیر را اجرا کن:
+
+    pkg install termux-api
+    termux-wake-lock
+
+- برای آزاد کردن wake lock از `termux-wake-unlock` استفاده کن.
+- اگر Debian باز است، ابتدا با `exit` به نشست اصلی Termux برگرد و بعد دستورهای بالا را اجرا کن.
+- خاموش‌شدن گوشی، بسته‌شدن Termux، قطع اینترنت یا بستن ویس‌چت می‌تواند پخش را متوقف کند. این روش تضمین uptime شبانه‌روزی ندارد.
 
 ## استفاده
 
 ربات اصلی را به گروه اضافه کن و از منوی آن آهنگ‌ها را به صف اضافه کن. مدیر گروه دستورهای زیر را اجرا می‌کند:
 
-- `/next` پخش آهنگ بعدی در ویس‌چت را درخواست می‌کند.
+- `/next` آهنگ بعدی صف را به همراه پخش زنده می‌فرستد.
 - `/pause` مکث
 - `/resume` ادامه
 - `/stop` خروج همراه از ویس‌چت
@@ -64,8 +73,8 @@ python3 main.py
 
 ## محدودیت‌ها و امنیت
 
-- همراه باید روشن و متصل به اینترنت بماند؛ خاموش شدن گوشی یا بسته شدن Termux پخش زنده را متوقف می‌کند.
-- این نسخه از دریافت فایل صوتی Bot API در گروه استفاده می‌کند؛ برای همین محدودیت دانلود فایل Telegram Bot API و حجم اینترنت گوشی اعمال می‌شود.
+- همراه باید روشن و متصل به اینترنت بماند.
+- این نسخه از دریافت فایل صوتی Bot API در گروه استفاده می‌کند؛ اندازه فایل و محدودیت‌های دانلود تلگرام اعمال می‌شوند.
 - حسابی که Pyrogram با آن وارد می‌شود یک حساب شخصی است؛ آن را فقط در گروه‌های مورداعتماد استفاده کن.
 - هرگز BotFather token، API_HASH یا فایل Session را در GitHub قرار نده یا برای دیگران ارسال نکن.
 - فقط فایل‌هایی را پخش کن که اجازهٔ پخش و اشتراک‌گذاری آن‌ها را داری.
