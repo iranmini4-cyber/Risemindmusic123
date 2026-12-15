@@ -90,8 +90,7 @@ async def start_next_track(chat_id):
             item = queue.popleft()
             try:
                 if item.get("kind") == "jamendo":
-                    # Resolve the official stream URL at playback time, not when
-                    # the user first queued it; the queue may wait for a long time.
+                    # Refresh the URL and licence immediately before playback.
                     fresh = await asyncio.to_thread(fetch_track, item["track_id"])
                     item.update({
                         "title": fresh["title"],
@@ -107,24 +106,6 @@ async def start_next_track(chat_id):
                     raise RuntimeError("The queued media source is empty.")
                 current_tracks[chat_id] = item
                 await calls.play(chat_id, source)
-                title = item.get("title") or "آهنگ"
-                artist = item.get("artist") or ""
-                artist_text = f" — {artist}" if artist else ""
-                provider = "Jamendo" if item.get("kind") == "jamendo" else "کتابخانه نوا موزیک"
-                share_url = item.get("shareurl") or ""
-                licence_url = item.get("license_url") or ""
-                source_lines = [f"منبع: {provider}"]
-                if licence_url:
-                    source_lines.append(f"مجوز: {licence_url}")
-                if share_url:
-                    source_lines.append(share_url)
-                await client.send_message(
-                    chat_id,
-                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}\n" + "\n".join(source_lines),
-                    disable_web_page_preview=True,
-                )
-                log.info("Started %s in voice chat %s", title, chat_id)
-                return
             except Exception:
                 current_tracks.pop(chat_id, None)
                 cleanup_item(item)
@@ -136,6 +117,30 @@ async def start_next_track(chat_id):
                     )
                 except Exception:
                     log.exception("Could not send playback error message")
+                continue
+
+            # Playback has started successfully. Announcement failure must not
+            # clear the current track or advance the queue.
+            title = item.get("title") or "آهنگ"
+            artist = item.get("artist") or ""
+            artist_text = f" — {artist}" if artist else ""
+            provider = "Jamendo" if item.get("kind") == "jamendo" else "کتابخانه نوا موزیک"
+            source_lines = [f"منبع: {provider}"]
+            if item.get("license_url"):
+                source_lines.append(f"مجوز: {item['license_url']}")
+            if item.get("shareurl"):
+                source_lines.append(item["shareurl"])
+            try:
+                await client.send_message(
+                    chat_id,
+                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}\n"
+                    + "\n".join(source_lines),
+                    disable_web_page_preview=True,
+                )
+            except Exception:
+                log.exception("Playback started but its group announcement failed")
+            log.info("Started %s in voice chat %s", title, chat_id)
+            return
         current_tracks.pop(chat_id, None)
 
 
