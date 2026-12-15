@@ -13,6 +13,8 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, Messa
 from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
+from catalog_search import beeptunes_search_url, search_spotify_tracks, spotify_search_url
+
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
 DB_PATH = Path(os.getenv("DB_PATH", DEFAULT_DB_PATH))
@@ -96,10 +98,11 @@ def add_track(file_id, file_unique_id, title, artist="", duration=0, added_by=No
 
 
 def menu():
-    return K([[B("🔎 جست‌وجو",callback_data="search"),B("🎵 کتابخانه",callback_data="library")],
-              [B("❤️ علاقه‌مندی‌ها",callback_data="favs"),B("📂 پلی‌لیست‌ها",callback_data="pls")],
-              [B("🕘 تاریخچه",callback_data="history"),B("📊 آمار",callback_data="stats")],
-              [B("👥 دعوت دوستان",callback_data="invite"),B("ℹ️ راهنما",callback_data="help")]])
+    return K([[B("🔎 جست‌وجو",callback_data="search"),B("🌐 منابع آنلاین",callback_data="online_search")],
+              [B("🎵 کتابخانه",callback_data="library"),B("❤️ علاقه‌مندی‌ها",callback_data="favs")],
+              [B("📂 پلی‌لیست‌ها",callback_data="pls"),B("🕘 تاریخچه",callback_data="history")],
+              [B("📊 آمار",callback_data="stats"),B("👥 دعوت دوستان",callback_data="invite")],
+              [B("ℹ️ راهنما",callback_data="help")]])
 
 
 def track_menu(tid, chat_type):
@@ -139,13 +142,56 @@ async def show_list(message, rows, label):
     await message.reply_text(label,reply_markup=K(buttons))
 
 
+async def show_catalog_results(message, query):
+    query = " ".join((query or "").split())[:100]
+    if not query:
+        await message.reply_text("نام آهنگ یا خواننده را بفرست:", reply_markup=menu())
+        return
+
+    local_rows = find_tracks(query, limit=LIMIT)
+    spotify_items, spotify_status = await search_spotify_tracks(query)
+    lines = [f"نتایج جست‌وجو برای «{query}»:", ""]
+
+    buttons = []
+    if local_rows:
+        lines.append("🎵 کتابخانه داخلی نوا موزیک:")
+        for row in local_rows:
+            title = row["title"][:42]
+            artist = (" — " + row["artist"][:20]) if row["artist"] else ""
+            buttons.append([B("🎵 " + title + artist, callback_data=f"track:{row['id']}")])
+    else:
+        lines.append("🎵 در کتابخانه داخلی هنوز موردی پیدا نشد.")
+
+    if spotify_items:
+        lines.extend(["", "🌍 نتایج Spotify:"])
+        for index, item in enumerate(spotify_items, start=1):
+            artist_text = f" — {item['artists']}" if item["artists"] else ""
+            album_text = f" | آلبوم: {item['album']}" if item["album"] else ""
+            lines.append(f"{index}. {item['title']}{artist_text}{album_text}")
+            buttons.append([B("▶ Spotify: " + item["title"][:38], url=item["url"])])
+    elif spotify_status == "rate_limited":
+        lines.extend(["", "Spotify موقتاً محدودیت درخواست اعمال کرده؛ از لینک جست‌وجوی مستقیم استفاده کن."])
+    elif spotify_status == "error":
+        lines.extend(["", "دریافت نتایج زنده Spotify فعلاً ناموفق بود؛ لینک جست‌وجوی مستقیم در دسترس است."])
+    else:
+        lines.extend(["", "برای مشاهده نتایج کامل Spotify، جست‌وجوی مستقیم را باز کن."])
+
+    buttons.append([B("🔎 جست‌وجو در Spotify", url=spotify_search_url(query))])
+    buttons.append([B("🇮🇷 جست‌وجو در بیپ‌تونز", url=beeptunes_search_url(query))])
+    buttons.append([B("⬅️ منو", callback_data="menu")])
+
+    lines.extend(["", "توجه: لینک‌های Spotify و بیپ‌تونز برای کشف و شنیدن/خرید اثرند؛ فایل قابل ارسال به تلگرام محسوب نمی‌شوند.",
+                  "برای ارسال فایل، مدیر باید نسخه‌ای را که اجازه اشتراک‌گذاری آن را دارد به کتابخانه اضافه کند."])
+    await message.reply_text("\n".join(lines), reply_markup=K(buttons), disable_web_page_preview=True)
+
+
 async def search_cmd(u,ctx):
     query=" ".join(ctx.args).strip()
     if not query:
         ctx.user_data["searching"]=True
         await u.effective_message.reply_text("نام آهنگ یا خواننده را بفرست:")
     else:
-        await show_list(u.effective_message,find_tracks(query),f"نتایج جست‌وجو برای «{query}»:")
+        await show_catalog_results(u.effective_message, query)
 
 
 async def text_message(u,ctx):
@@ -162,7 +208,7 @@ async def text_message(u,ctx):
         except sqlite3.IntegrityError:
             await u.effective_message.reply_text("این نام قبلاً استفاده شده است.",reply_markup=menu())
         return
-    await show_list(u.effective_message,find_tracks(value),f"نتایج جست‌وجو برای «{value}»:")
+    await show_catalog_results(u.effective_message, value)
 
 
 async def audio_message(u,ctx):
@@ -192,7 +238,7 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
     chat_type=q.message.chat.type
     if d=="menu":
         await q.message.reply_text("منوی اصلی:",reply_markup=menu())
-    elif d=="search":
+    elif d=="search" or d=="online_search":
         ctx.user_data["searching"]=True
         await q.message.reply_text("نام آهنگ یا خواننده را بفرست:")
     elif d=="library":
