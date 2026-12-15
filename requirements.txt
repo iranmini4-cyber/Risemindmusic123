@@ -1,5 +1,1 @@
-pyrogram==2.0.106
-tgcrypto
-pytgcalls==3.0.0.dev24
-ffmpeg-python
-requests
+python-telegram-bot==21.10
