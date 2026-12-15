@@ -120,9 +120,17 @@ async def start_next_track(chat_id):
                 artist = item.get("artist") or ""
                 artist_text = f" — {artist}" if artist else ""
                 provider = "Jamendo" if item.get("kind") == "jamendo" else "کتابخانه نوا موزیک"
+                share_url = item.get("shareurl") or ""
+                licence_url = item.get("license_url") or ""
+                source_lines = [f"منبع: {provider}"]
+                if licence_url:
+                    source_lines.append(f"مجوز: {licence_url}")
+                if share_url:
+                    source_lines.append(share_url)
                 await client.send_message(
                     chat_id,
-                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}\nمنبع: {provider}",
+                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}\n" + "\\n".join(source_lines),
+                    disable_web_page_preview=True,
                 )
                 log.info("Started %s in voice chat %s", title, chat_id)
                 return
