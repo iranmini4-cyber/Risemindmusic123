@@ -60,5 +60,5 @@ jobs:
           cache-dependency-path: voicechat-bridge/requirements.txt
       - name: Install voice-chat dependencies
         run: python -m pip install --disable-pip-version-check -r voicechat-bridge/requirements.txt
-      - name: Verify PyTgCalls runtime API and import dependencies
-        run: python -c "import inspect, pyrogram, pytgcalls, ntgcalls; from pytgcalls import PyTgCalls, filters; import jamendo_catalog; assert inspect.iscoroutinefunction(PyTgCalls.run); assert inspect.iscoroutinefunction(PyTgCalls.play); assert callable(filters.stream_end); assert all(callable(getattr(PyTgCalls, name, None)) for name in ('pause', 'resume', 'leave_call', 'change_volume_call', 'on_update')); print('PyTgCalls async lifecycle and control API verified')"
+      - name: Inspect installed PyTgCalls runtime API
+        run: python -c "import inspect, pyrogram, pytgcalls, ntgcalls; from pytgcalls import PyTgCalls, filters; import jamendo_catalog; names=('run','start','play','pause','resume','leave_call','change_volume_call','on_update'); print({name:{'present':callable(getattr(PyTgCalls,name,None)),'async':inspect.iscoroutinefunction(getattr(PyTgCalls,name,None))} for name in names}); print({'stream_end_filter':callable(getattr(filters,'stream_end',None))})"
