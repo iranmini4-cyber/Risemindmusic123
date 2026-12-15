@@ -89,7 +89,20 @@ async def start_next_track(chat_id):
         while queue:
             item = queue.popleft()
             try:
-                source = item.get("audio") if item.get("kind") == "jamendo" else item.get("path")
+                if item.get("kind") == "jamendo":
+                    # Resolve the official stream URL at playback time, not when
+                    # the user first queued it; the queue may wait for a long time.
+                    fresh = await asyncio.to_thread(fetch_track, item["track_id"])
+                    item.update({
+                        "title": fresh["title"],
+                        "artist": fresh["artist"],
+                        "duration": fresh["duration"],
+                        "license_url": fresh["license_url"],
+                        "shareurl": fresh["shareurl"],
+                    })
+                    source = fresh["audio"]
+                else:
+                    source = item.get("path")
                 if not source:
                     raise RuntimeError("The queued media source is empty.")
                 current_tracks[chat_id] = item
@@ -162,7 +175,6 @@ async def enqueue_jamendo(chat_id, track_id, requester_id):
         "title": item["title"],
         "artist": item["artist"],
         "duration": item["duration"],
-        "audio": item["audio"],
         "license_url": item["license_url"],
         "shareurl": item["shareurl"],
     })
