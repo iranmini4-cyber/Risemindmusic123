@@ -262,7 +262,7 @@ def download_track_file(track_id, destination):
     except HTTPError as exc:
         target.unlink(missing_ok=True)
         raise JamendoError(f"Jamendo refused the file request (HTTP {exc.code}).") from None
-    except (OSError, URLError, TimeoutError):
+    except (OSError, URLError, TimeoutError, ValueError):
         target.unlink(missing_ok=True)
         raise JamendoError("Could not download the authorised audio file.") from None
     if total <= 0:
