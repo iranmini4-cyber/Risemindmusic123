@@ -328,7 +328,7 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         marker = f"#NAVA_PLAY:JAMENDO:{track_id}:{uid}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
-        await q.message.reply_text("✅ درخواستت به صف پخش ویس‌چت اضافه شد.")
+        await q.message.reply_text("درخواست پخش به همراه ارسال شد؛ پس از دریافت، خودش تأیید می‌کند که آهنگ وارد صف شده است.")
     elif d.startswith("jamdown:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("ارسال فایل فقط داخل گروه انجام می‌شود.")
@@ -351,7 +351,7 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         marker = f"#NAVA_DOWNLOAD:JAMENDO:{track_id}:{session['user_id']}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
-        await q.message.reply_text("درخواست ارسال فایل ثبت شد.")
+        await q.message.reply_text("درخواست ارسال فایل به همراه ارسال شد؛ نتیجهٔ ارسال جداگانه اعلام می‌شود.")
     elif d=="library":
         await show_list(q.message,find_tracks(""),"کتابخانه آهنگ‌ها:")
     elif d.startswith("track:"):
