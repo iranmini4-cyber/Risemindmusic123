@@ -4,6 +4,7 @@ Live voice-chat streaming is a separate PyTgCalls/MTProto service.
 import logging
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K, Update
@@ -11,19 +12,29 @@ from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
-DB_PATH = Path(os.getenv("DB_PATH", "data/new_bot.sqlite3"))
+DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
+DB_PATH = Path(os.getenv("DB_PATH", DEFAULT_DB_PATH))
 OWNERS = {int(x) for x in os.getenv("OWNER_IDS", "").split(",") if x.strip().isdigit()}
 LIMIT = 8
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("newbot")
 
 
+@contextmanager
 def db():
+    """Open one SQLite connection per operation and always close it."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(DB_PATH, timeout=30)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA foreign_keys=ON")
-    return c
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -45,8 +56,13 @@ def owner(uid): return uid in OWNERS
 
 
 def register(user, inviter=None):
-    if inviter == user.id: inviter = None
+    if inviter == user.id:
+        inviter = None
     with db() as c:
+        if inviter is not None:
+            valid_inviter = c.execute("SELECT 1 FROM users WHERE user_id=?", (inviter,)).fetchone()
+            if not valid_inviter:
+                inviter = None
         c.execute("INSERT OR IGNORE INTO users(user_id,username,first_name,invited_by) VALUES(?,?,?,?)",
                   (user.id,user.username or "",user.first_name or "",inviter))
         c.execute("UPDATE users SET username=?,first_name=? WHERE user_id=?",
@@ -60,7 +76,21 @@ def find_tracks(term="", limit=LIMIT):
 
 
 def track(id):
-    with db() as c: return c.execute("SELECT * FROM tracks WHERE id=?",(id,)).fetchone()
+    with db() as c:
+        return c.execute("SELECT * FROM tracks WHERE id=?", (id,)).fetchone()
+
+
+def add_track(file_id, file_unique_id, title, artist="", duration=0, added_by=None):
+    """Add or refresh one Telegram audio file in the local library."""
+    with db() as c:
+        c.execute(
+            "INSERT INTO tracks(file_id,file_unique_id,title,artist,duration,added_by) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(file_unique_id) DO UPDATE SET file_id=excluded.file_id,title=excluded.title,"
+            "artist=excluded.artist,duration=excluded.duration",
+            (file_id, file_unique_id, title[:120], artist[:120], duration or 0, added_by),
+        )
+        row = c.execute("SELECT id FROM tracks WHERE file_unique_id=?", (file_unique_id,)).fetchone()
+        return row["id"]
 
 
 def menu():
@@ -133,18 +163,21 @@ async def text_message(u,ctx):
 
 
 async def audio_message(u,ctx):
-    user=u.effective_user
-    if not owner(user.id):
+    user = u.effective_user
+    if user is None or not owner(user.id):
         await u.effective_message.reply_text("افزودن آهنگ فقط برای مدیر ربات فعال است.")
         return
-    a=u.effective_message.audio
-    cap=(u.effective_message.caption or "").strip()
-    if " - " in cap: title,artist=cap.split(" - ",1)
-    else: title,artist=cap or a.title or Path(a.file_name or "آهنگ").stem,a.performer or ""
-    with db() as c:
-        c.execute("INSERT INTO tracks(file_id,file_unique_id,title,artist,duration,added_by) VALUES(?,?,?,?,?,?) "
-                  "ON CONFLICT(file_unique_id) DO UPDATE SET file_id=excluded.file_id,title=excluded.title,artist=excluded.artist",
-                  (a.file_id,a.file_unique_id,title[:120],artist[:120],a.duration or 0,user.id))
+    if u.effective_chat.type != ChatType.PRIVATE:
+        await u.effective_message.reply_text("برای افزودن آهنگ، فایل را در گفت‌وگوی خصوصی ربات بفرست.")
+        return
+    audio = u.effective_message.audio
+    caption = (u.effective_message.caption or "").strip()
+    if " - " in caption:
+        title, artist = caption.split(" - ", 1)
+    else:
+        title = caption or audio.title or Path(audio.file_name or "آهنگ").stem
+        artist = audio.performer or ""
+    add_track(audio.file_id, audio.file_unique_id, title, artist, audio.duration, user.id)
     await u.effective_message.reply_text(f"✅ «{title}» به کتابخانه اضافه شد.")
 
 
@@ -172,11 +205,11 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
     elif d.startswith("send:"):
         tid=int(d.split(":")[1]); t=track(tid)
         if not t: return await q.message.reply_text("آهنگ پیدا نشد.")
-        with db() as c:
-            c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?",(tid,))
-            c.execute("INSERT INTO history(user_id,track_id) VALUES(?,?)",(uid,tid))
         await ctx.bot.send_audio(chat_id=q.message.chat.id,audio=t["file_id"],title=t["title"],
                                  performer=t["artist"] or None,caption="🎶 "+t["title"])
+        with db() as c:
+            c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?", (tid,))
+            c.execute("INSERT INTO history(user_id,track_id) VALUES(?,?)", (uid,tid))
     elif d.startswith("fav:"):
         tid=int(d.split(":")[1])
         with db() as c:
@@ -232,7 +265,8 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             users=c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
             tracks=c.execute("SELECT COUNT(*) n FROM tracks").fetchone()["n"]
             plays=c.execute("SELECT COALESCE(SUM(plays),0) n FROM tracks").fetchone()["n"]
-        await q.message.reply_text(f"📊 آمار ربات جدید\nکاربران: {users}\nآهنگ‌ها: {tracks}\nارسال‌ها: {plays}")
+            referrals=c.execute("SELECT COUNT(*) n FROM users WHERE invited_by=?", (uid,)).fetchone()["n"]
+        await q.message.reply_text(f"📊 آمار ربات جدید\nکاربران: {users}\nآهنگ‌ها: {tracks}\nارسال‌ها: {plays}\nدعوت‌های تو: {referrals}")
     elif d=="invite":
         me=await ctx.bot.get_me()
         await q.message.reply_text(f"لینک دعوت اختصاصی تو:\nhttps://t.me/{me.username}?start=ref_{uid}")
@@ -247,16 +281,35 @@ async def queue_cmd(u,ctx):
 
 
 async def next_cmd(u,ctx):
-    chat=u.effective_chat.id
+    chat = u.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return await u.effective_message.reply_text("این دستور فقط داخل گروه قابل استفاده است.")
+    if not owner(u.effective_user.id):
+        member = await ctx.bot.get_chat_member(chat.id, u.effective_user.id)
+        if member.status not in ("administrator", "creator"):
+            return await u.effective_message.reply_text("فقط مدیران گروه می‌توانند آهنگ بعدی را اجرا کنند.")
     with db() as c:
-        row=c.execute("SELECT q.id AS queue_id,t.* FROM group_queue q JOIN tracks t ON t.id=q.track_id WHERE q.chat_id=? ORDER BY q.position LIMIT 1",(chat,)).fetchone()
-        if row:
-            c.execute("DELETE FROM group_queue WHERE id=?",(row["queue_id"],))
-            c.execute("UPDATE group_queue SET position=position-1 WHERE chat_id=?",(chat,))
-            c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?",(row["id"],))
-            c.execute("INSERT INTO history(user_id,track_id) VALUES(?,?)",(u.effective_user.id,row["id"]))
-    if not row: return await u.effective_message.reply_text("صف خالی است.")
-    await ctx.bot.send_audio(chat_id=chat,audio=row["file_id"],title=row["title"],performer=row["artist"] or None)
+        row = c.execute(
+            "SELECT q.id AS queue_id,q.user_id AS queued_by,q.position AS queue_position,t.* "
+            "FROM group_queue q JOIN tracks t ON t.id=q.track_id "
+            "WHERE q.chat_id=? ORDER BY q.position LIMIT 1",
+            (chat.id,),
+        ).fetchone()
+    if not row:
+        return await u.effective_message.reply_text("صف خالی است.")
+    await ctx.bot.send_audio(
+        chat_id=chat.id, audio=row["file_id"], title=row["title"],
+        performer=row["artist"] or None, caption="🎶 " + row["title"],
+    )
+    with db() as c:
+        c.execute("DELETE FROM group_queue WHERE id=?", (row["queue_id"],))
+        c.execute(
+            "UPDATE group_queue SET position=position-1 WHERE chat_id=? AND position>?",
+            (chat.id, row["queue_position"]),
+        )
+        c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?", (row["id"],))
+        c.execute("INSERT INTO history(user_id,track_id) VALUES(?,?)",
+                  (row["queued_by"] or u.effective_user.id, row["id"]))
 
 
 async def admin_cmd(u,ctx):
@@ -268,11 +321,23 @@ async def admin_cmd(u,ctx):
     await u.effective_message.reply_text(f"پنل مدیریت\nکاربران: {users}\nآهنگ‌ها: {tracks}\nبرای افزودن آهنگ، فایل صوتی را در گفت‌وگوی خصوصی بفرست و کپشن «آهنگ - خواننده» بگذار.")
 
 
+async def post_init(app):
+    # Polling cannot run while a webhook is configured for this token.
+    await app.bot.delete_webhook(drop_pending_updates=False)
+
+
+async def error_handler(update, context):
+    log.exception("Unhandled bot error while processing update", exc_info=context.error)
+
+
 def main():
-    if not TOKEN: raise SystemExit("Set BOT_TOKEN in the host's secret environment variables.")
-    if not OWNERS: log.warning("OWNER_IDS is empty; song uploads and /admin are disabled.")
+    if not TOKEN:
+        raise SystemExit("Set BOT_TOKEN in the host's secret environment variables.")
+    if not OWNERS:
+        log.warning("OWNER_IDS is empty; song uploads and /admin are disabled.")
     init_db()
-    app=Application.builder().token(TOKEN).build()
+    app=Application.builder().token(TOKEN).post_init(post_init).build()
+    app.add_error_handler(error_handler)
     for cmd,fn in [("start",start),("help",help_cmd),("search",search_cmd),("queue",queue_cmd),("next",next_cmd),("admin",admin_cmd)]:
         app.add_handler(CommandHandler(cmd,fn))
     app.add_handler(CallbackQueryHandler(callback))
