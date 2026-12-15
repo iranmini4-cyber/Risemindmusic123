@@ -7,13 +7,11 @@ import asyncio
 import logging
 import os
 import re
-import secrets
 import sys
 from collections import defaultdict, deque
 from pathlib import Path
 
 from pyrogram import Client, filters
-from pyrogram.raw.functions.phone import CreateGroupCall
 from pytgcalls import PyTgCalls, filters as call_filters
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -57,7 +55,6 @@ MAX_QUEUE_PER_CHAT = 25
 playback_queues = defaultdict(deque)
 current_tracks = {}
 queue_locks = defaultdict(asyncio.Lock)
-group_call_attempted = set()
 
 
 def trusted_bot_message(message):
@@ -82,24 +79,6 @@ def cleanup_item(item):
             log.exception("Could not remove temporary media file %s", path)
 
 
-async def ensure_group_call(chat_id):
-    if chat_id in group_call_attempted:
-        return
-    group_call_attempted.add(chat_id)
-    try:
-        peer = await client.resolve_peer(chat_id)
-        await client.invoke(
-            CreateGroupCall(
-                peer=peer,
-                random_id=secrets.randbits(31),
-                title="Nava Music",
-            )
-        )
-        log.info("Created a new group call in %s", chat_id)
-    except Exception as exc:
-        # A running call or missing Manage Video Chats rights may be reported.
-        # PyTgCalls will still try to join an already active voice chat.
-        log.info("CreateGroupCall was not needed or not permitted in %s: %s", chat_id, exc)
 
 
 async def start_next_track(chat_id):
@@ -114,7 +93,6 @@ async def start_next_track(chat_id):
                 if not source:
                     raise RuntimeError("The queued media source is empty.")
                 current_tracks[chat_id] = item
-                await ensure_group_call(chat_id)
                 await calls.play(chat_id, source)
                 title = item.get("title") or "آهنگ"
                 artist = item.get("artist") or ""
@@ -136,7 +114,6 @@ async def start_next_track(chat_id):
                 return
             except Exception:
                 current_tracks.pop(chat_id, None)
-                group_call_attempted.discard(chat_id)
                 cleanup_item(item)
                 log.exception("Could not start queued music in chat %s", chat_id)
                 try:
@@ -242,7 +219,6 @@ async def skip_current(chat_id):
     async with queue_locks[chat_id]:
         current = current_tracks.pop(chat_id, None)
         cleanup_item(current)
-        group_call_attempted.discard(chat_id)
         try:
             await calls.leave_call(chat_id)
         except Exception:
@@ -258,7 +234,6 @@ async def stop_playback(chat_id):
             cleanup_item(item)
         current = current_tracks.pop(chat_id, None)
         cleanup_item(current)
-        group_call_attempted.discard(chat_id)
         try:
             await calls.leave_call(chat_id)
         except Exception:
@@ -353,7 +328,8 @@ def main():
     log.info("Trusted BotFather username: @%s", BOT_USERNAME)
     if ALLOWED_CHAT_IDS:
         log.info("Restricted to %s group(s)", len(ALLOWED_CHAT_IDS))
-    calls.run()
+    # PyTgCalls.run() is async: it starts the MTProto client and then idles.
+    asyncio.run(calls.run())
 
 
 if __name__ == "__main__":
