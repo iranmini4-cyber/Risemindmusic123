@@ -328,8 +328,8 @@ def main():
     log.info("Trusted BotFather username: @%s", BOT_USERNAME)
     if ALLOWED_CHAT_IDS:
         log.info("Restricted to %s group(s)", len(ALLOWED_CHAT_IDS))
-    # PyTgCalls.run() is async: it starts the MTProto client and then idles.
-    asyncio.run(calls.run())
+    # py-tgcalls 3.0.1 exposes a sync facade: run() starts the loop and blocks.
+    calls.run()
 
 
 if __name__ == "__main__":
