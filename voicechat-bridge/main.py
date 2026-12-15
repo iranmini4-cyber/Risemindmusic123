@@ -150,13 +150,20 @@ async def start_next_track(chat_id):
 
 
 async def enqueue_item(chat_id, item):
-    queue = playback_queues[chat_id]
-    if len(queue) >= MAX_QUEUE_PER_CHAT:
+    # Serialize queue mutations so concurrent button clicks cannot exceed the limit
+    # or calculate a stale position for the same group.
+    async with queue_locks[chat_id]:
+        queue = playback_queues[chat_id]
+        queue_full = len(queue) >= MAX_QUEUE_PER_CHAT
+        if not queue_full:
+            queue.append(item)
+            position = len(queue) + (1 if current_tracks.get(chat_id) else 0)
+
+    if queue_full:
         cleanup_item(item)
         await client.send_message(chat_id, "صف پخش پر است؛ بعداً دوباره درخواست بده.")
         return
-    queue.append(item)
-    position = len(queue) + (1 if current_tracks.get(chat_id) else 0)
+
     await client.send_message(
         chat_id,
         f"✅ به صف پخش اضافه شد: {item.get('title') or 'آهنگ'} (جایگاه {position})",
