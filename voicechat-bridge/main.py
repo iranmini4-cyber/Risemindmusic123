@@ -202,7 +202,7 @@ async def deliver_jamendo_file(chat_id, track_id, requester_id):
                 f"🎵 {item['title']}\n"
                 f"🎤 {item['artist']}\n"
                 f"مجوز: {item['license_url']}\n"
-                f"منبع: {item['shareurl']}"
+                f"منبع: Jamendo — {item['shareurl']}"
             ),
         )
         log.info("Delivered licensed Jamendo file %s to chat %s", track_id, chat_id)
