@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -167,6 +168,32 @@ class JamendoCatalogTests(unittest.TestCase):
             self.assertFalse(jamendo_catalog.can_download_track(item))
         with patch.dict(os.environ, {"JAMENDO_FILE_DELIVERY_APPROVED": "1"}, clear=False):
             self.assertTrue(jamendo_catalog.can_download_track(item))
+
+    def test_invalid_download_content_length_is_handled_and_temp_file_removed(self):
+        class BadLengthResponse(FakeResponse):
+            def __init__(self):
+                super().__init__(b"")
+                self.headers = {"Content-Length": "not-a-number"}
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = os.path.join(folder, "track.mp3")
+            track = {
+                "id": "123",
+                "title": "Track",
+                "artist": "Artist",
+                "duration": 120,
+                "playback_allowed": True,
+                "audiodownload_allowed": True,
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                "shareurl": "https://www.jamendo.com/track/123",
+            }
+            with patch.dict(os.environ, {"JAMENDO_CLIENT_ID": "test-client",
+                                         "JAMENDO_FILE_DELIVERY_APPROVED": "1"}, clear=False):
+                with patch.object(jamendo_catalog, "fetch_track", return_value=track):
+                    with patch.object(jamendo_catalog, "urlopen", return_value=BadLengthResponse()):
+                        with self.assertRaises(jamendo_catalog.JamendoError):
+                            jamendo_catalog.download_track_file("123", target)
+            self.assertFalse(os.path.exists(target))
 
     def test_download_is_denied_when_artist_flag_is_false(self):
         item = {"playback_allowed": True, "audiodownload_allowed": False}
