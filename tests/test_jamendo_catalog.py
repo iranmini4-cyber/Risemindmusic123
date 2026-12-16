@@ -73,6 +73,33 @@ class JamendoCatalogTests(unittest.TestCase):
         self.assertFalse(item["playback_allowed"])
         self.assertEqual(item["audio"], "")
 
+    def test_stream_url_must_use_jamendo_storage_domain(self):
+        allowed = "https://prod-1.storage.jamendo.com/?trackid=123"
+        self.assertTrue(jamendo_catalog._https_url(allowed))
+        rejected = [
+            "https://example.com/audio.mp3",
+            "https://storage.jamendo.com.evil.example/audio.mp3",
+            "https://prod-1.storage.jamendo.com.evil.example/audio.mp3",
+            "https://user@prod-1.storage.jamendo.com/audio.mp3",
+            "https://prod-1.storage.jamendo.com:8443/audio.mp3",
+        ]
+        for value in rejected:
+            with self.subTest(value=value):
+                self.assertFalse(jamendo_catalog._https_url(value))
+
+    def test_backlink_must_point_to_the_requested_track(self):
+        for value in (
+            "https://www.jamendo.com/",
+            "https://www.jamendo.com/track/999",
+            "https://www.jamendo.com/album/123",
+            "https://www.jamendo.com/track/123?redirect=https://example.com",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    jamendo_catalog._track_page_url(value, "123"),
+                    "https://www.jamendo.com/track/123",
+                )
+
     def test_missing_backlink_gets_canonical_jamendo_page(self):
         item = jamendo_catalog._normalise_track({
             "id": "123", "name": "Example track", "artist_name": "Example artist",
