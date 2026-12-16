@@ -33,12 +33,17 @@ def _client_id():
 
 
 def _https_url(value):
-    """Return true only for a well-formed HTTPS URL with a hostname."""
+    """Accept stream URLs only from Jamendo's official storage host family."""
     try:
         parts = urlsplit((value or "").strip())
+        host = (parts.hostname or "").lower()
+        official_storage = (
+            host == "storage.jamendo.com"
+            or host.endswith(".storage.jamendo.com")
+        )
         return (
             parts.scheme.lower() == "https"
-            and bool(parts.hostname)
+            and official_storage
             and not parts.username
             and not parts.password
             and parts.port is None
@@ -48,21 +53,29 @@ def _https_url(value):
 
 
 def _track_page_url(value, track_id):
-    """Keep Jamendo's own track backlink, or construct its canonical page."""
+    """Keep only a direct Jamendo page for this track; otherwise use its canonical URL."""
+    if not str(track_id).isdigit():
+        return ""
+    canonical = f"https://www.jamendo.com/track/{track_id}"
     try:
         parts = urlsplit((value or "").strip())
         host = (parts.hostname or "").lower()
+        path = parts.path.rstrip("/")
+        expected_path = f"/track/{track_id}"
         if (
             parts.scheme.lower() == "https"
-            and host in {"jamendo.com", "www.jamendo.com", "jamen.do", "www.jamen.do"}
+            and host in {"jamendo.com", "www.jamendo.com"}
             and not parts.username
             and not parts.password
             and parts.port is None
+            and not parts.query
+            and not parts.fragment
+            and (path == expected_path or path.startswith(expected_path + "/"))
         ):
             return value.strip()
     except ValueError:
         pass
-    return f"https://www.jamendo.com/track/{track_id}" if str(track_id).isdigit() else ""
+    return canonical
 
 
 def license_allows_playback(license_url):
