@@ -153,7 +153,7 @@ async def start(u: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def help_cmd(u,ctx):
     await u.effective_message.reply_text(
         "راهنمای نوا موزیک:\n"
-        "• در گروه بنویس /play نام آهنگ یا خواننده تا کاتالوگ مجاز جست‌وجو شود.\n"
+        "• در گفت‌وگوی خصوصی ربات نام آهنگ یا خواننده را بنویس؛ یا در گروه /play نام آهنگ را اجرا کن.\n"
         "• از نتایج، «پخش در ویس‌چت» را بزن؛ آهنگ به صف واقعی گروه می‌رود و مورد بعدی خودکار پخش می‌شود.\n"
         "• «ارسال فایل» فقط برای قطعه‌هایی ظاهر می‌شود که اجازه دانلود و تأیید لازم را دارند.\n"
         "• وضعیت صف: /queue و آهنگ فعلی: /now.\n"
@@ -218,8 +218,8 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None):
     if not query:
         await message.reply_text("نام آهنگ یا خواننده را بعد از /play بنویس.")
         return
-    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        await message.reply_text("برای درخواست پخش، دستور /play را داخل همان گروه بفرست.")
+    if message.chat.type not in (ChatType.PRIVATE, ChatType.GROUP, ChatType.SUPERGROUP):
+        await message.reply_text("جست‌وجوی آهنگ در گفت‌وگوی خصوصی ربات یا گروه فعال است.")
         return
     if not os.getenv("JAMENDO_CLIENT_ID", "").strip():
         await message.reply_text("منبع موسیقی مجاز هنوز تنظیم نشده است؛ مدیر باید JAMENDO_CLIENT_ID را در تنظیمات میزبان ثبت کند.")
@@ -276,9 +276,12 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None):
             f"مجوز: {item['license_url']}\n"
             f"منبع: {item['shareurl']}"
         )
-        row = [B("▶️ پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}")]
-        if file_delivery_enabled and item["audiodownload_allowed"] and search_token:
-            row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}:{search_token}"))
+        if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            row = [B("▶️ پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}")]
+            if file_delivery_enabled and item["audiodownload_allowed"] and search_token:
+                row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}:{search_token}"))
+        else:
+            row = [B("🔗 مشاهده آهنگ در Jamendo", url=item["shareurl"])]
         buttons.append(row)
 
     if has_more and search_token:
