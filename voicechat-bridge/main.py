@@ -169,7 +169,7 @@ async def enqueue_item(chat_id, item):
     await start_next_track(chat_id)
 
 
-async def enqueue_jamendo(chat_id, track_id, requester_id):
+async def enqueue_jamendo(chat_id, track_id):
     try:
         item = await asyncio.to_thread(fetch_track, track_id)
     except JamendoError as exc:
@@ -179,7 +179,6 @@ async def enqueue_jamendo(chat_id, track_id, requester_id):
     await enqueue_item(chat_id, {
         "kind": "jamendo",
         "track_id": str(track_id),
-        "requester_id": int(requester_id),
         "title": item["title"],
         "artist": item["artist"],
         "duration": item["duration"],
@@ -188,8 +187,8 @@ async def enqueue_jamendo(chat_id, track_id, requester_id):
     })
 
 
-async def deliver_jamendo_file(chat_id, track_id, requester_id):
-    target = MEDIA_DIR / f"jamendo-{track_id}-{requester_id}-{os.urandom(8).hex()}.mp3"
+async def deliver_jamendo_file(chat_id, track_id):
+    target = MEDIA_DIR / f"jamendo-{track_id}-{os.urandom(8).hex()}.mp3"
     try:
         item, path = await asyncio.to_thread(download_track_file, track_id, target)
         await client.send_audio(
@@ -303,14 +302,14 @@ async def handle_marked_control(_, message):
     text = (message.text or "").strip()
     chat_id = message.chat.id
 
-    play_match = re.fullmatch(r"#NAVA_PLAY:JAMENDO:(\d+):(\d+)", text)
+    play_match = re.fullmatch(r"#NAVA_PLAY:JAMENDO:(\d+)", text)
     if play_match:
-        await enqueue_jamendo(chat_id, play_match.group(1), play_match.group(2))
+        await enqueue_jamendo(chat_id, play_match.group(1))
         return
 
-    download_match = re.fullmatch(r"#NAVA_DOWNLOAD:JAMENDO:(\d+):(\d+)", text)
+    download_match = re.fullmatch(r"#NAVA_DOWNLOAD:JAMENDO:(\d+)", text)
     if download_match:
-        await deliver_jamendo_file(chat_id, download_match.group(1), download_match.group(2))
+        await deliver_jamendo_file(chat_id, download_match.group(1))
         return
 
     match = re.fullmatch(r"#NAVA_CTRL:(pause|resume|stop|skip|queue|now|volume:(\d+))", text)
