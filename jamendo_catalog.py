@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
+import unicodedata
 from urllib.request import Request, urlopen
 
 API_BASE = "https://api.jamendo.com/v3.0"
@@ -38,6 +39,49 @@ def _clean_text(value, max_length=None):
         return ""
     cleaned = value.strip()
     return cleaned[:max_length] if max_length is not None else cleaned
+
+
+def _search_key(value):
+    """Normalise names for strict, language-tolerant title/artist matching."""
+    if not isinstance(value, str):
+        return ""
+    value = unicodedata.normalize("NFKC", value).casefold()
+    value = value.translate(str.maketrans({
+        "ي": "ی", "ى": "ی", "ك": "ک", "ۀ": "ه", "ة": "ه",
+    }))
+    chars = []
+    for char in value:
+        if unicodedata.category(char) in {"Mn", "Me", "Cf"}:
+            continue
+        chars.append(char if char.isalnum() or char == "_" else " ")
+    return " ".join("".join(chars).split())
+
+
+def _matches_search_query(query, title, artist):
+    """Reject broad Jamendo tag/similar-artist hits unless the name really matches."""
+    wanted = _search_key(query)
+    if not wanted:
+        return False
+
+    title_key = _search_key(title)
+    artist_key = _search_key(artist)
+    wanted_tokens = set(wanted.split())
+    title_tokens = set(title_key.split())
+    artist_tokens = set(artist_key.split())
+
+    # A one-word lookup must match a complete word in the title or artist,
+    # not merely a genre tag or a similar artist returned by Jamendo.
+    if len(wanted_tokens) == 1:
+        token = next(iter(wanted_tokens))
+        return token in title_tokens or token in artist_tokens
+
+    # Multi-word queries can appear as a phrase in either field, or as all
+    # their words across the combined title and artist metadata.
+    return (
+        wanted in title_key
+        or wanted in artist_key
+        or wanted_tokens.issubset(title_tokens | artist_tokens)
+    )
 
 
 def _https_url(value):
@@ -203,7 +247,10 @@ def search_tracks_page(query, limit=5, offset=0):
     raw_limit = 200
     start = max(0, min(int(offset), 50000))
     results = _api_get("tracks", {
+        # Jamendo's free-text search also matches tags and similar artists.
+        # Keep its relevance order, then enforce title/artist name matching below.
         "search": query,
+        "order": "relevance",
         "limit": str(raw_limit),
         "offset": str(start),
         "type": "single albumtrack",
@@ -223,6 +270,7 @@ def search_tracks_page(query, limit=5, offset=0):
             and item["artist"]
             and item["shareurl"]
             and item["playback_allowed"]
+            and _matches_search_query(query, item["title"], item["artist"])
         ):
             tracks.append(item)
             if len(tracks) >= display_limit:

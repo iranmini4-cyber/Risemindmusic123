@@ -181,7 +181,7 @@ class JamendoCatalogTests(unittest.TestCase):
         ]
         with patch.object(jamendo_catalog, "_api_get", return_value=rows):
             tracks, next_offset, has_more = jamendo_catalog.search_tracks_page(
-                "test", limit=1, offset=10
+                "Allowed", limit=1, offset=10
             )
         self.assertEqual([item["id"] for item in tracks], ["1"])
         self.assertEqual(next_offset, 11)
@@ -189,7 +189,7 @@ class JamendoCatalogTests(unittest.TestCase):
 
     def test_search_page_scans_through_unlicensed_rows_and_reports_more(self):
         rows = [
-            {"id": str(i), "name": f"Forbidden {i}", "artist_name": "Artist",
+            {"id": str(i), "name": f"Test Forbidden {i}", "artist_name": "Artist",
              "audio": f"https://prod-1.storage.jamendo.com/?trackid={i}",
              "license_ccurl": "https://creativecommons.org/licenses/by-nc/4.0/"}
             for i in range(200)
@@ -209,11 +209,42 @@ class JamendoCatalogTests(unittest.TestCase):
         ]
         with patch.object(jamendo_catalog, "_api_get", return_value=rows):
             tracks, next_offset, has_more = jamendo_catalog.search_tracks_page(
-                "test", limit=2
+                "Allowed", limit=2
             )
         self.assertEqual([item["id"] for item in tracks], ["1", "2"])
         self.assertEqual(next_offset, 2)
         self.assertTrue(has_more)
+
+
+    def test_search_rejects_unrelated_tracks_returned_by_broad_jamendo_search(self):
+        rows = [
+            {"id": "1348281", "name": "ROCCO I DO NOT WANT SEX WITHOUT LOVE",
+             "artist_name": "ROCCO MANDAGLIO",
+             "audio": "https://prod-1.storage.jamendo.com/?trackid=1348281",
+             "license_ccurl": "https://creativecommons.org/licenses/by-sa/3.0/"},
+            {"id": "1220026", "name": "Seengroet", "artist_name": "Tinus Badenhorst",
+             "audio": "https://prod-1.storage.jamendo.com/?trackid=1220026",
+             "license_ccurl": "https://creativecommons.org/licenses/by/3.0/"},
+        ]
+        with patch.object(jamendo_catalog, "_api_get", return_value=rows):
+            results = jamendo_catalog.search_tracks("Enya")
+        self.assertEqual(results, [])
+
+    def test_search_matches_artist_and_title_with_persian_arabic_letter_normalisation(self):
+        rows = [
+            {"id": "125", "name": "بغض", "artist_name": "محسن يگانه",
+             "audio": "https://prod-1.storage.jamendo.com/?trackid=125",
+             "license_ccurl": "https://creativecommons.org/licenses/by/4.0/"},
+        ]
+        with patch.object(jamendo_catalog, "_api_get", return_value=rows):
+            results = jamendo_catalog.search_tracks("محسن یگانه")
+        self.assertEqual([item["id"] for item in results], ["125"])
+
+    def test_single_word_search_uses_whole_name_tokens(self):
+        self.assertTrue(jamendo_catalog._matches_search_query("Enya", "Enya", "Artist"))
+        self.assertTrue(jamendo_catalog._matches_search_query("Enya", "Song", "Enya Live"))
+        self.assertFalse(jamendo_catalog._matches_search_query("Enya", "Denny", "Other Artist"))
+        self.assertFalse(jamendo_catalog._matches_search_query("Enya", "Song", "Other Artist"))
 
     def test_file_download_requires_explicit_operator_approval(self):
         item = {"playback_allowed": True, "audiodownload_allowed": True}
