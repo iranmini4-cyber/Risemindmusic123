@@ -100,6 +100,32 @@ class JamendoCatalogTests(unittest.TestCase):
                     "https://www.jamendo.com/track/123",
                 )
 
+    def test_malformed_api_metadata_values_are_safely_rejected(self):
+        item = jamendo_catalog._normalise_track({
+            "id": 123,
+            "name": ["not", "text"],
+            "artist_name": {"unexpected": "object"},
+            "duration": {"unexpected": "object"},
+            "audio": {"unexpected": "object"},
+            "audiodownload": [],
+            "license_ccurl": [],
+            "shareurl": {"unexpected": "object"},
+        })
+        self.assertEqual(item["id"], "123")
+        self.assertEqual(item["title"], "")
+        self.assertEqual(item["artist"], "")
+        self.assertEqual(item["duration"], 0)
+        self.assertEqual(item["audio"], "")
+        self.assertEqual(item["audiodownload"], "")
+        self.assertEqual(item["shareurl"], "https://www.jamendo.com/track/123")
+        self.assertFalse(item["playback_allowed"])
+
+        for value in (None, 42, [], {}, True):
+            with self.subTest(value=value):
+                self.assertFalse(jamendo_catalog._https_url(value))
+                self.assertFalse(jamendo_catalog.license_allows_playback(value))
+
+
     def test_missing_backlink_gets_canonical_jamendo_page(self):
         item = jamendo_catalog._normalise_track({
             "id": "123", "name": "Example track", "artist_name": "Example artist",
