@@ -80,6 +80,25 @@ def register(user, inviter=None):
                   (user.username or "",user.first_name or "",user.id))
 
 
+def delete_user_data(user_id):
+    """Remove a user's profile and personal bot data while preserving shared tracks."""
+    user_id = int(user_id)
+    with db() as c:
+        c.execute("DELETE FROM favorites WHERE user_id=?", (user_id,))
+        c.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id IN "
+            "(SELECT id FROM playlists WHERE user_id=?)",
+            (user_id,),
+        )
+        c.execute("DELETE FROM playlists WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM history WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM group_queue WHERE user_id=?", (user_id,))
+        c.execute("UPDATE users SET invited_by=NULL WHERE invited_by=?", (user_id,))
+        # Uploaded library tracks are shared catalog assets; remove their uploader link.
+        c.execute("UPDATE tracks SET added_by=NULL WHERE added_by=?", (user_id,))
+        c.execute("DELETE FROM users WHERE user_id=?", (user_id,))
+
+
 def find_tracks(term="", limit=LIMIT):
     p=f"%{term.strip()}%"
     with db() as c:
@@ -124,7 +143,11 @@ async def start(u: Update, ctx: ContextTypes.DEFAULT_TYPE):
     arg=ctx.args[0] if ctx.args else ""
     inviter=int(arg[4:]) if arg.startswith("ref_") and arg[4:].isdigit() else None
     register(u.effective_user,inviter)
-    await u.effective_message.reply_text("به ربات جدید خوش آمدی. نام آهنگ یا خواننده را بفرست یا از منو استفاده کن.",reply_markup=menu())
+    await u.effective_message.reply_text(
+        "به نوا موزیک خوش آمدی. نام آهنگ یا خواننده را بفرست یا از منو استفاده کن.\n"
+        "سیاست حریم خصوصی: /privacy",
+        reply_markup=menu(),
+    )
 
 
 async def help_cmd(u,ctx):
@@ -134,9 +157,50 @@ async def help_cmd(u,ctx):
         "• از نتایج، «پخش در ویس‌چت» را بزن؛ آهنگ به صف واقعی گروه می‌رود و مورد بعدی خودکار پخش می‌شود.\n"
         "• «ارسال فایل» فقط برای قطعه‌هایی ظاهر می‌شود که اجازه دانلود و تأیید لازم را دارند.\n"
         "• وضعیت صف: /queue و آهنگ فعلی: /now.\n"
-        "• کنترل مدیر گروه: /skip، /pause، /resume، /stop و /volume 50.\n\n"
+        "• کنترل مدیر گروه: /skip، /pause، /resume، /stop و /volume 50.\n"
+        "• سیاست حریم خصوصی: /privacy؛ حذف اطلاعات حساب: /delete_my_data.\n\n"
         "پخش زنده به همراه MTProto/PyTgCalls روی یک دستگاه روشن نیاز دارد. حساب همراه باید عضو گروه باشد و برای ساخت تماس جدید مجوز مدیریت ویس‌چت داشته باشد.",
         reply_markup=menu())
+
+
+async def privacy_cmd(u, ctx):
+    await u.effective_message.reply_text(
+        "سیاست حریم خصوصی نوا موزیک\n"
+        "۱) هنگام شروع ربات، شناسه عددی تلگرام، نام نمایشی و نام کاربری (در صورت وجود) "
+        "برای ساخت حساب و امکانات دعوت ذخیره می‌شود.\n"
+        "۲) علاقه‌مندی‌ها، پلی‌لیست‌ها، تاریخچه پخش و درخواست‌های صف گروه برای ارائه همین "
+        "امکانات در پایگاه داده ربات نگهداری می‌شوند.\n"
+        "۳) فایل‌های صوتی‌ای که مدیر به کتابخانه مشترک اضافه می‌کند با شناسه فایل تلگرام "
+        "و مشخصات آهنگ ذخیره می‌شوند؛ حذف حساب، آهنگ‌های مشترک را پاک نمی‌کند، اما ارتباط "
+        "شناسه مدیر با آن آهنگ‌ها حذف می‌شود.\n"
+        "۴) عبارت جست‌وجوی موسیقی برای دریافت نتایج به API جمنـدو فرستاده می‌شود؛ شناسه "
+        "تلگرام شما همراه عبارت جست‌وجو برای Jamendo ارسال نمی‌شود. تلگرام و Jamendo "
+        "طبق سیاست‌های خودشان داده‌های لازم برای ارائه سرویس را پردازش می‌کنند.\n"
+        "۵) داده‌ها برای اجرای ربات و امکانات آن استفاده می‌شوند و توسط ربات فروخته "
+        "نمی‌شوند. گزارش‌های فنی میزبان ممکن است طبق نگهداری همان میزبان باقی بمانند.\n"
+        "۶) برای حذف اطلاعات حساب، /delete_my_data را در گفت‌وگوی خصوصی ربات بفرستید. "
+        "این کار پروفایل، علاقه‌مندی‌ها، پلی‌لیست‌ها، تاریخچه، دعوت‌های مرتبط و درخواست‌های "
+        "صف ذخیره‌شده را حذف می‌کند. فایل‌های مشترک کتابخانه باقی می‌مانند."
+    )
+
+
+async def delete_my_data_cmd(u, ctx):
+    if u.effective_chat.type != ChatType.PRIVATE or u.effective_user is None:
+        await u.effective_message.reply_text(
+            "برای حفظ حریم خصوصی، دستور /delete_my_data را در گفت‌وگوی خصوصی ربات اجرا کن."
+        )
+        return
+    uid = u.effective_user.id
+    keyboard = K([[
+        B("🗑 تأیید حذف اطلاعات من", callback_data=f"privacydelete:{uid}"),
+        B("انصراف", callback_data="privacydelete_cancel"),
+    ]])
+    await u.effective_message.reply_text(
+        "این کار پروفایل، علاقه‌مندی‌ها، پلی‌لیست‌ها، تاریخچه، دعوت‌های مرتبط و "
+        "درخواست‌های صف ذخیره‌شده را حذف می‌کند. آهنگ‌هایی که به کتابخانه مشترک اضافه "
+        "شده‌اند باقی می‌مانند، ولی ارتباط آن‌ها با حساب تو حذف می‌شود. ادامه می‌دهی؟",
+        reply_markup=keyboard,
+    )
 
 
 async def show_list(message, rows, label):
@@ -300,7 +364,27 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
     d=q.data or ""
     uid=q.from_user.id
     chat_type=q.message.chat.type
-    if d=="menu":
+    if d == "privacydelete_cancel":
+        if chat_type != ChatType.PRIVATE:
+            return await q.message.reply_text("این عملیات فقط در گفت‌وگوی خصوصی قابل انجام است.")
+        await q.edit_message_text("حذف اطلاعات لغو شد.")
+    elif d.startswith("privacydelete:"):
+        parts = d.split(":")
+        if chat_type != ChatType.PRIVATE or len(parts) != 2 or not parts[1].isdigit():
+            return await q.message.reply_text("درخواست حذف معتبر نیست.")
+        if int(parts[1]) != uid:
+            return await q.message.reply_text("فقط صاحب حساب می‌تواند حذف اطلاعات را تأیید کند.")
+        delete_user_data(uid)
+        for token, session in list(search_sessions.items()):
+            if session.get("user_id") == uid:
+                search_sessions.pop(token, None)
+        search_cooldowns.pop(uid, None)
+        ctx.user_data.clear()
+        await q.edit_message_text(
+            "اطلاعات حساب و فعالیت‌های شخصی ذخیره‌شده حذف شد. "
+            "آهنگ‌های موجود در کتابخانه مشترک باقی مانده‌اند، اما شناسه حساب از آن‌ها جدا شد."
+        )
+    elif d=="menu":
         await q.message.reply_text("منوی اصلی:",reply_markup=menu())
     elif d=="search" or d=="online_search":
         await q.message.reply_text("در گروه دستور /play نام آهنگ یا خواننده را بفرست.")
@@ -325,7 +409,7 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("این دکمه را در گروهی که ربات عضو آن است استفاده کن.")
         track_id = d.split(":", 1)[1]
-        marker = f"#NAVA_PLAY:JAMENDO:{track_id}:{uid}"
+        marker = f"#NAVA_PLAY:JAMENDO:{track_id}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
         await q.message.reply_text("درخواست پخش به همراه ارسال شد؛ پس از دریافت، خودش تأیید می‌کند که آهنگ وارد صف شده است.")
@@ -348,7 +432,7 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             return await q.message.reply_text("این آهنگ دیگر در دسترس نیست یا مجوز پخشش تأیید نشد.")
         if not can_download_track(item):
             return await q.message.reply_text("ارسال فایل برای این آهنگ مجاز یا فعال نیست.")
-        marker = f"#NAVA_DOWNLOAD:JAMENDO:{track_id}:{session['user_id']}"
+        marker = f"#NAVA_DOWNLOAD:JAMENDO:{track_id}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
         await q.message.reply_text("درخواست ارسال فایل به همراه ارسال شد؛ نتیجهٔ ارسال جداگانه اعلام می‌شود.")
@@ -604,7 +688,8 @@ def main():
     app=Application.builder().token(TOKEN).post_init(post_init).build()
     app.add_error_handler(error_handler)
     for cmd,fn in [
-        ("start",start),("help",help_cmd),("search",search_cmd),("play",play_cmd),
+        ("start",start),("help",help_cmd),("privacy",privacy_cmd),
+        ("delete_my_data",delete_my_data_cmd),("search",search_cmd),("play",play_cmd),
         ("queue",queue_cmd),("now",now_cmd),("skip",skip_cmd),("next",next_cmd),
         ("chatid",chatid_cmd),("pause",pause_cmd),("resume",resume_cmd),
         ("stop",stop_cmd),("volume",volume_cmd),
