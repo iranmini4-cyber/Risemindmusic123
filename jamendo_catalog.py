@@ -32,10 +32,18 @@ def _client_id():
     return value
 
 
+def _clean_text(value, max_length=None):
+    """Return bounded text only; never call string methods on arbitrary API values."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    return cleaned[:max_length] if max_length is not None else cleaned
+
+
 def _https_url(value):
     """Accept stream URLs only from Jamendo's official storage host family."""
     try:
-        parts = urlsplit((value or "").strip())
+        parts = urlsplit(_clean_text(value))
         host = (parts.hostname or "").lower()
         official_storage = (
             host == "storage.jamendo.com"
@@ -58,7 +66,7 @@ def _track_page_url(value, track_id):
         return ""
     canonical = f"https://www.jamendo.com/track/{track_id}"
     try:
-        parts = urlsplit((value or "").strip())
+        parts = urlsplit(_clean_text(value))
         host = (parts.hostname or "").lower()
         path = parts.path.rstrip("/")
         expected_path = f"/track/{track_id}"
@@ -81,7 +89,7 @@ def _track_page_url(value, track_id):
 def license_allows_playback(license_url):
     """Accept only exact CC BY, CC BY-SA or CC0 licence URLs on the CC domain."""
     try:
-        value = (license_url or "").strip()
+        value = _clean_text(license_url)
         parts = urlsplit(value)
         if parts.scheme.lower() == "http":
             parts = parts._replace(scheme="https")
@@ -104,21 +112,30 @@ def file_delivery_is_enabled():
 
 
 def _normalise_track(item):
-    track_id = str(item.get("id") or "").strip()
-    license_url = (item.get("license_ccurl") or "").strip()
-    audio = (item.get("audio") or "").strip()
-    artist = (item.get("artist_name") or "").strip()[:160]
+    if not isinstance(item, dict):
+        item = {}
+    raw_track_id = item.get("id")
+    track_id = (
+        str(raw_track_id).strip()
+        if isinstance(raw_track_id, (str, int)) and not isinstance(raw_track_id, bool)
+        else ""
+    )
+    license_url = _clean_text(item.get("license_ccurl"))
+    audio = _clean_text(item.get("audio"))
+    artist = _clean_text(item.get("artist_name"), 160)
+    title = _clean_text(item.get("name"), 160)
+    download_url = _clean_text(item.get("audiodownload"))
     try:
         duration = int(item.get("duration") or 0)
     except (TypeError, ValueError):
         duration = 0
     return {
         "id": track_id,
-        "title": (item.get("name") or "").strip()[:160],
+        "title": title,
         "artist": artist,
         "duration": max(0, duration),
         "audio": audio if _https_url(audio) else "",
-        "audiodownload": (item.get("audiodownload") or "").strip(),
+        "audiodownload": download_url,
         "audiodownload_allowed": item.get("audiodownload_allowed") is True,
         "license_url": license_url,
         "shareurl": _track_page_url(item.get("shareurl") or item.get("shorturl"), track_id),
@@ -127,11 +144,16 @@ def _normalise_track(item):
 
 
 def can_download_track(track):
-    return bool(track) and track.get("playback_allowed") is True and track.get("audiodownload_allowed") is True and file_delivery_is_enabled()
+    return (
+        isinstance(track, dict)
+        and track.get("playback_allowed") is True
+        and track.get("audiodownload_allowed") is True
+        and file_delivery_is_enabled()
+    )
 
 
 def license_label(track):
-    url = (track or {}).get("license_url", "").lower()
+    url = _clean_text((track or {}).get("license_url")).lower()
     if "publicdomain/zero" in url:
         return "CC0"
     if "by-sa" in url:
