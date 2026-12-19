@@ -622,7 +622,7 @@ async def text_message(u,ctx):
                     try:
                         await ctx.bot.send_message(
                             chat_id,
-                            "انتقال آهنگ به پخش‌کننده ناموفق شد؛ آهنگ در صف ذخیره‌شده باقی ماند و دوباره تلاش می‌شود.",
+                            "انتقال آهنگ ناموفق شد؛ مورد در صف ذخیره‌شده باقی ماند. برای تلاش دوباره /next را اجرا کن.",
                         )
                     except Exception:
                         log.exception("Could not report companion delivery failure for %s", chat_id)
@@ -965,7 +965,7 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
                     f"✅ آهنگ برای پخش به حساب همراه ارسال شد؛ جایگاه صف: {pos}."
                 )
             return await q.message.reply_text(
-                f"✅ به صف ذخیره‌شده اضافه شد؛ جایگاه {pos}. مورد پس از تأیید انتقال آهنگ قبلی خودکار ارسال می‌شود."
+                f"✅ به صف ذخیره‌شده اضافه شد؛ جایگاه {pos}. اگر انتقال شروع نشد، /next را اجرا کن."
             )
         await q.message.reply_text(
             f"✅ به صف گروه اضافه شد؛ جایگاه {pos}. "
@@ -1262,6 +1262,7 @@ async def voicechat_reset_cmd(u, ctx):
             "('voicechat_companion_id','voicechat_companion_pending_id')"
         )
         c.execute("DELETE FROM voicechat_companion_groups")
+        c.execute("UPDATE group_queue SET dispatched_at=NULL")
     await u.effective_message.reply_text(
         "ثبت حساب پخش‌کننده پاک شد و دسترسی مدیریتی حساب قبلی در گروه‌های ثبت‌شده لغو شد. "
         "حساب جدید با اجرای همراه و ارسال خودکار /start nava_companion ثبت می‌شود."
