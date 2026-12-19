@@ -465,6 +465,45 @@ async def play_marked_audio(_, message):
         await message.reply_text("افزودن فایل به صف پخش ناموفق بود.")
 
 
+@client.on_message(filters.audio & filters.private)
+async def play_private_marked_audio(_, message):
+    """Receive library queue audio privately from the trusted Bot API bot."""
+    if not trusted_bot_message(message):
+        return
+    caption = message.caption or ""
+    match = re.search(r"#NAVA_PLAY:(-?\d+):(\d+)", caption)
+    if not match:
+        return
+
+    chat_id = int(match.group(1))
+    queue_id = int(match.group(2))
+    if not allowed_chat(chat_id):
+        log.warning("Ignored private queue audio for non-allowlisted group %s", chat_id)
+        return
+
+    audio = message.audio
+    original_name = Path(audio.file_name or "track.mp3").name
+    suffix = Path(original_name).suffix or ".mp3"
+    target = MEDIA_DIR / f"private-chat-{chat_id}-message-{message.id}{suffix}"
+    try:
+        downloaded = await message.download(file_name=str(target))
+        if not downloaded:
+            raise RuntimeError("Telegram did not return a downloaded file path.")
+        await enqueue_item(chat_id, {
+            "kind": "file",
+            "path": str(downloaded),
+            "title": audio.title or Path(original_name).stem,
+            "artist": audio.performer or "",
+        })
+        log.info("Queued private library audio %s for group %s", queue_id, chat_id)
+    except Exception:
+        target.unlink(missing_ok=True)
+        log.exception("Could not enqueue private library audio for group %s", chat_id)
+        try:
+            await client.send_message(chat_id, "دریافت فایل صف کتابخانه ناموفق بود؛ مورد در صف ذخیره‌شده باقی مانده است.")
+        except Exception:
+            log.exception("Could not report private audio transfer failure in %s", chat_id)
+
 @client.on_message(filters.text & filters.group)
 async def handle_marked_control(_, message):
     if not trusted_bot_message(message) or not allowed_chat(message.chat.id):
