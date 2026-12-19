@@ -17,6 +17,14 @@ async def main():
     if not api_hash:
         raise SystemExit("API_HASH is required.")
 
+    print(
+        "\\nIMPORTANT: The next login prompt must use the Telegram account "
+        "that will actually play music in groups.\\n"
+        "The account that created API_ID/API_HASH can be different and does "
+        "not need to join any group.\\n"
+        "Do NOT enter the developer-only account if it must never join groups.\\n"
+    )
+
     async with Client(
         "nava_session_generator",
         api_id=int(raw_api_id),
