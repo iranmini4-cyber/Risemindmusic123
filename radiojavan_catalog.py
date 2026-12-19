@@ -103,7 +103,7 @@ def _normalise_song(song):
     # Radio Javan models expose a direct HQ/LQ audio URL as well as (sometimes)
     # an HLS playlist. A direct, trusted audio URL is also usable by FFmpeg/PyTgCalls.
     download_url = _safe_https_url(
-        _field(song, "hq_link", "lq_link", "mp3_link", "download_link"),
+        _field(song, "hq_link", "lq_link", "link", "mp3_link", "download_link"),
         _STREAM_DOMAINS,
     )
     if not stream_url:
