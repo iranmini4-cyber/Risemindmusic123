@@ -1,2 +1,2 @@
 python-telegram-bot==22.8
-radiojavanapi==0.7.0
+radiojavanapi==0.9.0
