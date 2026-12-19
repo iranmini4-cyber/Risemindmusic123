@@ -817,10 +817,32 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         if chat_type not in (ChatType.GROUP,ChatType.SUPERGROUP):
             return await q.message.reply_text("افزودن به صف فقط داخل گروه امکان‌پذیر است.")
         tid=int(d.split(":")[1])
+        chat_id = q.message.chat.id
         with db() as c:
-            pos=c.execute("SELECT COALESCE(MAX(position),0)+1 n FROM group_queue WHERE chat_id=?",(q.message.chat.id,)).fetchone()["n"]
-            c.execute("INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",(q.message.chat.id,uid,tid,pos))
-        await q.message.reply_text(f"✅ به صف گروه اضافه شد؛ جایگاه {pos}.")
+            pos=c.execute("SELECT COALESCE(MAX(position),0)+1 n FROM group_queue WHERE chat_id=?",(chat_id,)).fetchone()["n"]
+            c.execute("INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",(chat_id,uid,tid,pos))
+            companion_ready = c.execute(
+                "SELECT 1 FROM voicechat_companion_groups WHERE chat_id=?",
+                (chat_id,),
+            ).fetchone() is not None
+
+        # Once the companion is already authorised in this group, dispatch the
+        # first waiting item immediately. If it is unavailable, keep the item
+        # safely in SQLite so /next can start the queue after setup.
+        if companion_ready:
+            try:
+                sent = await dispatch_saved_queue_track(ctx.bot, chat_id)
+            except Exception:
+                log.exception("Could not auto-dispatch saved group queue for %s", chat_id)
+                sent = False
+            if sent:
+                return await q.message.reply_text(
+                    f"✅ به صف زنده فرستاده شد؛ جایگاه ذخیره‌شده: {pos}."
+                )
+        await q.message.reply_text(
+            f"✅ به صف گروه اضافه شد؛ جایگاه {pos}. "
+            "پس از راه‌اندازی پخش‌کننده، /next را یک‌بار اجرا کن؛ ادامه صف خودکار است."
+        )
     elif d.startswith("vctrl:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("کنترل پخش فقط داخل گروه فعال است.")
