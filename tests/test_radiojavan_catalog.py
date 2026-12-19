@@ -129,6 +129,24 @@ class RadioJavanCatalogTests(unittest.TestCase):
             "https://host2.mediacon-rj.app/media/mp3/aac-256/test.m4a",
         )
 
+    def test_standard_link_is_used_when_hq_and_lq_are_missing(self):
+        song = SimpleNamespace(
+            id=123,
+            name="آهنگ با لینک استاندارد",
+            artist="خواننده آزمایشی",
+            duration=180,
+            share_link="https://play.radiojavan.com/song/test-track",
+            link="https://host2.mediacon-rj.app/media/mp3/aac-128/test.m4a",
+        )
+        result = radiojavan_catalog._normalise_song(song)
+        self.assertIsNotNone(result)
+        self.assertTrue(result["playback_available"])
+        self.assertTrue(result["download_available"])
+        self.assertEqual(
+            result["download_url"],
+            "https://host2.mediacon-rj.app/media/mp3/aac-128/test.m4a",
+        )
+
     def test_untrusted_hq_link_is_not_accepted(self):
         song = SimpleNamespace(
             id=123,
