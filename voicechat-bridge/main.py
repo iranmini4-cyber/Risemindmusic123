@@ -512,7 +512,7 @@ async def play_private_marked_audio(_, message):
     if not trusted_bot_message(message):
         return
     caption = message.caption or ""
-    match = re.search(r"#NAVA_PLAY:(-?\\d+):(\\d+)", caption)
+    match = re.search(r"#NAVA_PLAY:(-?\d+):(\d+)", caption)
     if not match:
         return
 
