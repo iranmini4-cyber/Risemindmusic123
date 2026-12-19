@@ -1,9 +1,11 @@
 import asyncio
+import os
 from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import main
 
@@ -113,6 +115,34 @@ class DatabaseTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual([row["position"] for row in saved], list(range(1, 13)))
 
+
+
+
+    def test_radiojavan_results_without_usable_links_fall_back_to_jamendo(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type=main.ChatType.GROUP, id=-100123),
+            from_user=SimpleNamespace(id=777),
+            reply_text=AsyncMock(),
+        )
+        main.search_cooldowns = {}
+
+        with patch(
+            "main.search_radiojavan_tracks",
+            return_value=[{"playback_available": False, "download_available": False}],
+        ), patch("main.show_jamendo_results", new_callable=AsyncMock) as fallback, patch.dict(
+            os.environ, {"JAMENDO_CLIENT_ID": "test-client"}
+        ):
+            asyncio.run(
+                main.show_music_results(message, "unplayable result", requester_id=777)
+            )
+
+        message.reply_text.assert_awaited_once()
+        fallback.assert_awaited_once_with(
+            message,
+            "unplayable result",
+            requester_id=777,
+            enforce_cooldown=False,
+        )
 
 
     def test_group_queue_enforces_25_track_limit(self):
