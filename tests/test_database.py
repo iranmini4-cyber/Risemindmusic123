@@ -192,7 +192,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertTrue(asyncio.run(main.dispatch_saved_queue_track(bot, -100123)))
         self.assertEqual(len(bot.sent), 2)
 
-        second_queue_id = int(bot.sent[1]["caption"].split(":")[2])
+        second_queue_id = int(bot.sent[1]["caption"].splitlines()[0].split(":")[2])
         self.assertTrue(main.acknowledge_group_queue(-100123, second_queue_id, accepted=True))
         with main.db() as conn:
             remaining = conn.execute(
