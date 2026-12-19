@@ -537,7 +537,7 @@ async def handle_private_bot_instructions(_, message):
     if not trusted_bot_message(message):
         return
     text = (message.text or "").strip()
-    join_match = re.fullmatch(r"#NAVA_JOIN:(-?\\d+):(https?://\\S+)", text)
+    join_match = re.fullmatch(r"#NAVA_JOIN:(-?\d+):(https?://\S+)", text)
     if join_match:
         chat_id = int(join_match.group(1))
         invite_link = join_match.group(2)
@@ -555,7 +555,7 @@ async def handle_private_bot_instructions(_, message):
                 return
         return
 
-    promoted_match = re.fullmatch(r"#NAVA_PROMOTED:(-?\\d+)", text)
+    promoted_match = re.fullmatch(r"#NAVA_PROMOTED:(-?\d+)", text)
     if promoted_match:
         log.info("Bot confirmed voice-chat management permission in group %s", promoted_match.group(1))
 
