@@ -90,6 +90,59 @@ class RadioJavanCatalogTests(unittest.TestCase):
         self.assertEqual(client.artist_name, "خواننده دوم")
         self.assertEqual([item["id"] for item in results], ["123", "124"])
 
+    def test_hq_link_is_used_as_stream_fallback_and_download_url(self):
+        song = SimpleNamespace(
+            id=123,
+            name="آهنگ باکیفیت",
+            artist="خواننده آزمایشی",
+            duration=180,
+            share_link="https://play.radiojavan.com/song/test-track",
+            hq_link="https://host2.mediacon-rj.app/media/mp3/aac-256/test.m4a",
+        )
+        result = radiojavan_catalog._normalise_song(song)
+        self.assertIsNotNone(result)
+        self.assertTrue(result["playback_available"])
+        self.assertTrue(result["download_available"])
+        self.assertEqual(
+            result["stream_url"],
+            "https://host2.mediacon-rj.app/media/mp3/aac-256/test.m4a",
+        )
+        self.assertEqual(result["download_url"], result["stream_url"])
+
+    def test_download_resolver_accepts_hq_audio_without_hls(self):
+        class HQOnlyClient:
+            def get_song_by_id(self, track_id):
+                return SimpleNamespace(
+                    id=track_id,
+                    name="آهنگ دانلودی",
+                    artist="خواننده آزمایشی",
+                    duration=180,
+                    share_link="https://play.radiojavan.com/song/test-track",
+                    hq_link="https://host2.mediacon-rj.app/media/mp3/aac-256/test.m4a",
+                )
+
+        self.module.Client = HQOnlyClient
+        result = radiojavan_catalog.fetch_download_track("123")
+        self.assertEqual(result["id"], "123")
+        self.assertEqual(
+            result["download_url"],
+            "https://host2.mediacon-rj.app/media/mp3/aac-256/test.m4a",
+        )
+
+    def test_untrusted_hq_link_is_not_accepted(self):
+        song = SimpleNamespace(
+            id=123,
+            name="Track",
+            artist="Artist",
+            share_link="https://play.radiojavan.com/song/test-track",
+            hq_link="https://evil.example/track.m4a",
+        )
+        result = radiojavan_catalog._normalise_song(song)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["download_url"], "")
+        self.assertFalse(result["download_available"])
+        self.assertFalse(result["playback_available"])
+
     def test_pydantic_v2_url_objects_are_converted_to_strings(self):
         class URLValue:
             def __init__(self, value):
