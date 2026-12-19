@@ -256,6 +256,7 @@ async def help_cmd(u,ctx):
         "• از نتایج، «پخش در ویس‌چت» را بزن؛ آهنگ به صف واقعی گروه می‌رود و مورد بعدی خودکار پخش می‌شود.\n"
         "• «ارسال فایل» فقط برای قطعه‌هایی ظاهر می‌شود که اجازه دانلود و تأیید لازم را دارند.\n"
         "• وضعیت صف: /queue و آهنگ فعلی: /now.\n"
+        "• آهنگ‌های «افزودن به صف گروه» پس از پایان پخش به‌صورت خودکار نوبت می‌گیرند؛ /next مورد بعدی صف کتابخانه را دستی وارد صف زنده می‌کند.\n"
         "• کنترل مدیر گروه: /skip، /pause، /resume، /stop و /volume 50.\n"
         "• سیاست حریم خصوصی: /privacy؛ حذف اطلاعات حساب: /delete_my_data.\n\n"
         "پخش زنده به سرویس همراه MTProto/PyTgCalls نیاز دارد. حساب پخش‌کننده پس از یک تأیید اولیه توسط مالک، خودکار به گروه دعوت و برای مدیریت ویس‌چت آماده می‌شود.",
@@ -512,7 +513,7 @@ async def text_message(u,ctx):
     # after its own in-memory playback queue becomes empty.
     if u.effective_chat.type == ChatType.PRIVATE:
         companion_raw = get_setting("voicechat_companion_id")
-        next_match = re.fullmatch(r"#NAVA_NEXT:(-?\\d+)", value)
+        next_match = re.fullmatch(r"#NAVA_NEXT:(-?\d+)", value)
         if companion_raw and int(companion_raw) == uid and next_match:
             chat_id = int(next_match.group(1))
             with db() as c:
@@ -1129,7 +1130,7 @@ async def dispatch_saved_queue_track(bot, chat_id):
             return False
 
         marker = f"#NAVA_PLAY:{row['queue_id']}"
-        caption = marker + "\\n🎵 " + row["title"]
+        caption = marker + "\n🎵 " + row["title"]
         entities = [MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))]
         # Keep the row until Telegram confirms the audio message was sent.
         await bot.send_audio(
