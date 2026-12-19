@@ -486,7 +486,7 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None, enfo
 
 
 async def show_music_results(message, query, requester_id=None):
-    """Search Radio Javan first; use Jamendo only as an international fallback."""
+    """Search Radio Javan first; fall back when results have no usable delivery option."""
     query = " ".join((query or "").split())[:100]
     if not query:
         await message.reply_text("نام آهنگ یا خواننده را بنویس.")
@@ -510,7 +510,7 @@ async def show_music_results(message, query, requester_id=None):
                 search_cooldowns.pop(user_id, None)
 
     try:
-        results = await asyncio.to_thread(search_radiojavan_tracks, query, 5)
+        results = await asyncio.to_thread(search_radiojavan_tracks, query, 8)
     except RadioJavanError as exc:
         log.warning("Radio Javan search unavailable: %s", exc)
         await message.reply_text("جست‌وجوی رادیوجوان موقتاً پاسخ نداد؛ منبع خارجی به‌عنوان جایگزین بررسی می‌شود.")
@@ -519,6 +519,34 @@ async def show_music_results(message, query, requester_id=None):
         return
 
     if results:
+        usable_results = [
+            item for item in results
+            if item.get("playback_available")
+            or (
+                RADIOJAVAN_FILE_DELIVERY_APPROVED
+                and item.get("download_available")
+            )
+        ]
+        if not usable_results:
+            if os.getenv("JAMENDO_CLIENT_ID", "").strip():
+                await message.reply_text(
+                    "رادیوجوان برای این جست‌وجو نتیجه پیدا کرد، اما لینک پخش یا دریافتِ فعال ندارد؛ منبع مکمل بررسی می‌شود."
+                )
+                await show_jamendo_results(
+                    message, query, requester_id=requester_id, enforce_cooldown=False
+                )
+                return
+
+            lines = [f"نتایج رادیوجوان برای «{query}» پیدا شد، اما هیچ‌کدام لینک پخش پشتیبانی‌شده ندارند."]
+            lines.extend(
+                f"{index}. {item['title']} — {item['artist']}"
+                for index, item in enumerate(results, start=1)
+            )
+            lines.append("در حال حاضر منبع مکمل Jamendo هم تنظیم نشده است.")
+            await message.reply_text("\\n".join(lines), disable_web_page_preview=True)
+            return
+
+        results = usable_results
         search_token = (
             create_search_session(query, message.chat.id, requester_id, now)
             if requester_id is not None else ""
@@ -531,12 +559,14 @@ async def show_music_results(message, query, requester_id=None):
                 f"{index}. {item['title']} — {item['artist']} ({mins}:{secs:02d})"
             )
             if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-                row = [
-                    B(
-                        "🎧 پخش در ویس‌چت",
-                        callback_data=f"rjplay:{item['id']}:{search_token}:{int(item['playback_available'])}:{int(item.get('download_available', False))}",
+                row = []
+                if item.get("playback_available"):
+                    row.append(
+                        B(
+                            "🎧 پخش در ویس‌چت",
+                            callback_data=f"rjplay:{item['id']}:{search_token}:1:{int(item.get('download_available', False))}",
+                        )
                     )
-                ]
                 if (
                     RADIOJAVAN_FILE_DELIVERY_APPROVED
                     and item.get("download_available")
@@ -545,15 +575,16 @@ async def show_music_results(message, query, requester_id=None):
                     row.append(
                         B("📥 دانلود و ارسال", callback_data=f"rjdown:{item['id']}:{search_token}")
                     )
-                buttons.append(row)
-        if message.chat.type in (ChatType.PRIVATE, ChatType.GROUP, ChatType.SUPERGROUP):
-            if message.chat.type == ChatType.PRIVATE:
-                lines.extend(["", "برای پخش در ویس‌چت یا دریافت فایل، جست‌وجو را داخل گروه انجام بده."])
-            await message.reply_text(
-                "\n".join(lines),
-                reply_markup=K(buttons) if buttons else None,
-                disable_web_page_preview=True,
-            )
+                if row:
+                    buttons.append(row)
+
+        if message.chat.type == ChatType.PRIVATE:
+            lines.extend(["", "برای پخش در ویس‌چت یا دریافت فایل، جست‌وجو را داخل گروه انجام بده."])
+        await message.reply_text(
+            "\\n".join(lines),
+            reply_markup=K(buttons) if buttons else None,
+            disable_web_page_preview=True,
+        )
         return
 
     if os.getenv("JAMENDO_CLIENT_ID", "").strip():
