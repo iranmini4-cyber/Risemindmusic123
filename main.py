@@ -65,6 +65,7 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_tracks_name ON tracks(title,artist);
         CREATE INDEX IF NOT EXISTS idx_queue ON group_queue(chat_id,position);
         CREATE TABLE IF NOT EXISTS bot_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS voicechat_companion_groups(chat_id INTEGER PRIMARY KEY, granted_at TEXT DEFAULT CURRENT_TIMESTAMP);
         """)
 
 
@@ -938,29 +939,50 @@ async def ensure_voicechat_ready(bot, chat_id):
                     "مطمئن شو سرویس همراه Railway روشن است و حساب، ربات را مسدود نکرده است."
                 )
 
-        if member.status != "administrator" or not getattr(member, "can_manage_video_chats", False):
+        if member.status == "creator":
+            return False, (
+                "حساب پخش‌کننده مالک اصلی این گروه است؛ تلگرام اجازه نمی‌دهد ربات سطح دسترسی مالک را تغییر دهد."
+            )
+
+        companion_rights = {
+            "can_manage_chat": False,
+            "can_delete_messages": False,
+            "can_manage_video_chats": True,
+            "can_restrict_members": False,
+            "can_promote_members": False,
+            "can_change_info": False,
+            "can_invite_users": False,
+            "can_post_messages": False,
+            "can_edit_messages": False,
+            "can_pin_messages": False,
+            "can_manage_topics": False,
+        }
+        needs_rights_update = member.status != "administrator" or any(
+            getattr(member, right, False) != enabled
+            for right, enabled in companion_rights.items()
+        )
+        if needs_rights_update:
             await bot.promote_chat_member(
                 chat_id=chat_id,
                 user_id=companion_id,
                 is_anonymous=False,
-                can_manage_chat=False,
-                can_delete_messages=False,
-                can_manage_video_chats=True,
-                can_restrict_members=False,
-                can_promote_members=False,
-                can_change_info=False,
-                can_invite_users=False,
-                can_post_messages=False,
-                can_edit_messages=False,
-                can_pin_messages=False,
-                can_manage_topics=False,
+                **companion_rights,
             )
 
         verified = await bot.get_chat_member(chat_id, companion_id)
-        if verified.status != "administrator" or not getattr(verified, "can_manage_video_chats", False):
+        if verified.status != "administrator" or any(
+            getattr(verified, right, False) != enabled
+            for right, enabled in companion_rights.items()
+        ):
             return False, (
-                "حساب پخش‌کننده وارد گروه شد، اما تلگرام اعطای مجوز مدیریت ویس‌چت را تأیید نکرد. "
+                "حساب پخش‌کننده وارد گروه شد، اما تلگرام نتوانست دسترسی آن را دقیقاً به مدیریت ویس‌چت محدود کند. "
                 "دسترسی Add Admins نوا موزیک را بررسی کن."
+            )
+
+        with db() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO voicechat_companion_groups(chat_id) VALUES(?)",
+                (chat_id,),
             )
 
         await bot.send_message(
@@ -976,13 +998,69 @@ async def voicechat_reset_cmd(u, ctx):
         return await u.effective_message.reply_text("این دستور فقط برای مالک ربات فعال است.")
     if u.effective_chat.type != ChatType.PRIVATE:
         return await u.effective_message.reply_text("برای امنیت، این دستور را در گفت‌وگوی خصوصی اجرا کن.")
+
+    companion_raw = get_setting("voicechat_companion_id")
+    if companion_raw:
+        companion_id = int(companion_raw)
+        with db() as c:
+            registered_groups = c.execute(
+                "SELECT chat_id FROM voicechat_companion_groups ORDER BY chat_id"
+            ).fetchall()
+
+        failed_groups = []
+        for row in registered_groups:
+            chat_id = int(row["chat_id"])
+            try:
+                member = await ctx.bot.get_chat_member(chat_id, companion_id)
+                if member.status == "creator":
+                    failed_groups.append(chat_id)
+                    continue
+                if member.status == "administrator":
+                    await ctx.bot.promote_chat_member(
+                        chat_id=chat_id,
+                        user_id=companion_id,
+                        is_anonymous=False,
+                        can_manage_chat=False,
+                        can_delete_messages=False,
+                        can_manage_video_chats=False,
+                        can_restrict_members=False,
+                        can_promote_members=False,
+                        can_change_info=False,
+                        can_invite_users=False,
+                        can_post_messages=False,
+                        can_edit_messages=False,
+                        can_pin_messages=False,
+                        can_manage_topics=False,
+                    )
+                with db() as c:
+                    c.execute(
+                        "DELETE FROM voicechat_companion_groups WHERE chat_id=?",
+                        (chat_id,),
+                    )
+            except Exception:
+                log.exception(
+                    "Could not revoke old companion admin rights in group %s",
+                    chat_id,
+                )
+                failed_groups.append(chat_id)
+
+        if failed_groups:
+            groups_text = ", ".join(str(chat_id) for chat_id in failed_groups[:10])
+            return await u.effective_message.reply_text(
+                "لغو دسترسی حساب قبلی در همه گروه‌ها کامل نشد؛ ثبت حساب قبلی را پاک نکردم "
+                "تا دسترسی باقی‌مانده گم نشود. در گروه‌های زیر باید دسترسی مدیر حساب قبلی "
+                f"بررسی شود: {groups_text}"
+            )
+
     with db() as c:
         c.execute(
             "DELETE FROM bot_settings WHERE setting_key IN "
             "('voicechat_companion_id','voicechat_companion_pending_id')"
         )
+        c.execute("DELETE FROM voicechat_companion_groups")
     await u.effective_message.reply_text(
-        "ثبت حساب پخش‌کننده پاک شد. حساب جدید با اجرای همراه و ارسال خودکار /start nava_companion ثبت می‌شود."
+        "ثبت حساب پخش‌کننده پاک شد و دسترسی مدیریتی حساب قبلی در گروه‌های ثبت‌شده لغو شد. "
+        "حساب جدید با اجرای همراه و ارسال خودکار /start nava_companion ثبت می‌شود."
     )
 
 
