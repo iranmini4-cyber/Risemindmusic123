@@ -837,7 +837,7 @@ async def ensure_voicechat_ready(bot, chat_id):
             return False, (
                 "برای خودکارسازی کامل، این سه دسترسی را به مدیر نوا موزیک بده: "
                 + "، ".join(missing)
-                + "。 سپس دوباره پخش را بزن."
+                + "؛ سپس دوباره پخش را بزن."
             )
 
         member = await bot.get_chat_member(chat_id, companion_id)
