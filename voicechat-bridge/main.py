@@ -11,6 +11,9 @@ import sys
 import time
 from collections import defaultdict, deque
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from pyrogram import Client, filters
 from pytgcalls import PyTgCalls, filters as call_filters
@@ -23,12 +26,20 @@ from jamendo_catalog import (  # noqa: E402
     download_track_file,
     fetch_track,
 )
-from radiojavan_catalog import RadioJavanError, fetch_track as fetch_radiojavan_track  # noqa: E402
+from radiojavan_catalog import (  # noqa: E402
+    RadioJavanError,
+    fetch_download_track as fetch_radiojavan_download_track,
+    fetch_track as fetch_radiojavan_track,
+)
 
 API_ID = int(os.getenv("API_ID", "0"))
 API_HASH = os.getenv("API_HASH", "").strip()
 BOT_USERNAME = os.getenv("BOT_USERNAME", "NavaMusicOfficialBot").strip().lstrip("@").lower()
 JAMENDO_CLIENT_ID = os.getenv("JAMENDO_CLIENT_ID", "").strip()
+RADIOJAVAN_FILE_DELIVERY_APPROVED = os.getenv(
+    "RADIOJAVAN_FILE_DELIVERY_APPROVED", "0"
+).strip().lower() in {"1", "true", "yes", "on"}
+MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_CHAT_IDS = {
     int(value.strip())
     for value in os.getenv("ALLOWED_CHAT_IDS", "").split(",")
@@ -59,6 +70,8 @@ current_tracks = {}
 queue_locks = defaultdict(asyncio.Lock)
 manual_end_suppression_until = defaultdict(float)
 MANUAL_END_SUPPRESSION_SECONDS = 5.0
+volume_levels = defaultdict(lambda: 100)
+unmuted_volume_levels = defaultdict(lambda: 100)
 
 
 def trusted_bot_message(message):
@@ -138,22 +151,10 @@ async def start_next_track(chat_id):
             title = item.get("title") or "آهنگ"
             artist = item.get("artist") or ""
             artist_text = f" — {artist}" if artist else ""
-            provider = (
-                "Radio Javan" if item.get("kind") == "radiojavan"
-                else "Jamendo" if item.get("kind") == "jamendo"
-                else "کتابخانه نوا موزیک"
-            )
-            source_lines = [f"منبع: {provider}"]
-            if item.get("license_url"):
-                source_lines.append(f"مجوز: {item['license_url']}")
-            if item.get("shareurl"):
-                source_lines.append(item["shareurl"])
             try:
                 await client.send_message(
                     chat_id,
-                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}\n"
-                    + "\n".join(source_lines),
-                    disable_web_page_preview=True,
+                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}",
                 )
             except Exception:
                 log.exception("Playback started but its group announcement failed")
@@ -217,6 +218,83 @@ async def enqueue_radiojavan(chat_id, track_id):
         "duration": item["duration"],
         "shareurl": item["shareurl"],
     })
+
+
+def download_radiojavan_track_file(track_id, destination):
+    """Download only a trusted direct audio URL after the permission flag is enabled."""
+    if not RADIOJAVAN_FILE_DELIVERY_APPROVED:
+        raise RadioJavanError("Radio Javan file delivery is not enabled.")
+    item = fetch_radiojavan_download_track(track_id)
+    url = item["download_url"]
+    suffix = Path(urlsplit(url).path).suffix.lower()
+    if suffix not in {".mp3", ".m4a", ".aac", ".ogg"}:
+        suffix = ".m4a"
+    target = Path(destination).with_suffix(suffix)
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "NavaMusic/1.0 (Telegram audio delivery)",
+            "Accept": "audio/*",
+        },
+    )
+    total = 0
+    try:
+        with urlopen(request, timeout=30) as response, target.open("wb") as output:
+            length = response.headers.get("Content-Length")
+            if length and int(length) > MAX_DOWNLOAD_BYTES:
+                raise RadioJavanError("The audio file exceeds the 50 MB delivery limit.")
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_DOWNLOAD_BYTES:
+                    raise RadioJavanError("The audio file exceeds the 50 MB delivery limit.")
+                output.write(chunk)
+    except RadioJavanError:
+        target.unlink(missing_ok=True)
+        raise
+    except HTTPError as exc:
+        target.unlink(missing_ok=True)
+        raise RadioJavanError(f"Radio Javan refused the audio request (HTTP {exc.code}).") from None
+    except (OSError, URLError, TimeoutError, ValueError):
+        target.unlink(missing_ok=True)
+        raise RadioJavanError("Could not download the authorised audio file.") from None
+    if total <= 0:
+        target.unlink(missing_ok=True)
+        raise RadioJavanError("Radio Javan returned an empty audio file.")
+    return item, target
+
+
+async def deliver_radiojavan_file(chat_id, track_id):
+    if not RADIOJAVAN_FILE_DELIVERY_APPROVED:
+        await client.send_message(chat_id, "ارسال فایل برای این منبع در تنظیمات فعال نشده است.")
+        return
+    target = MEDIA_DIR / f"radiojavan-{track_id}-{os.urandom(8).hex()}.m4a"
+    actual_path = None
+    try:
+        item, actual_path = await asyncio.to_thread(
+            download_radiojavan_track_file, track_id, target
+        )
+        await client.send_audio(
+            chat_id,
+            str(actual_path),
+            title=item["title"],
+            performer=item["artist"] or None,
+            duration=item["duration"] or None,
+            caption=f"🎵 {item['title']}\n🎤 {item['artist']}",
+        )
+        log.info("Delivered Radio Javan audio %s to chat %s", track_id, chat_id)
+    except RadioJavanError as exc:
+        log.warning("Radio Javan file delivery rejected for %s: %s", track_id, exc)
+        await client.send_message(chat_id, "ارسال فایل این آهنگ در حال حاضر مجاز یا ممکن نیست.")
+    except Exception:
+        log.exception("Radio Javan file delivery failed in %s", chat_id)
+        await client.send_message(chat_id, "ارسال فایل ناموفق بود.")
+    finally:
+        target.unlink(missing_ok=True)
+        if actual_path:
+            Path(actual_path).unlink(missing_ok=True)
 
 
 async def deliver_jamendo_file(chat_id, track_id):
@@ -344,12 +422,20 @@ async def handle_marked_control(_, message):
         await enqueue_radiojavan(chat_id, radiojavan_match.group(1))
         return
 
+    radiojavan_download_match = re.fullmatch(r"#NAVA_DOWNLOAD:RADIOJAVAN:(\d+)", text)
+    if radiojavan_download_match:
+        await deliver_radiojavan_file(chat_id, radiojavan_download_match.group(1))
+        return
+
     download_match = re.fullmatch(r"#NAVA_DOWNLOAD:JAMENDO:(\d+)", text)
     if download_match:
         await deliver_jamendo_file(chat_id, download_match.group(1))
         return
 
-    match = re.fullmatch(r"#NAVA_CTRL:(pause|resume|stop|skip|queue|now|volume:(\d+))", text)
+    match = re.fullmatch(
+        r"#NAVA_CTRL:(pause|resume|stop|skip|queue|now|volume:(\d+)|volume_up|volume_down|mute)",
+        text,
+    )
     if not match:
         return
 
@@ -366,8 +452,31 @@ async def handle_marked_control(_, message):
         elif command in ("queue", "now"):
             await show_queue(chat_id)
         elif command.startswith("volume:"):
-            volume = int(command.split(":", 1)[1])
+            volume = max(0, min(200, int(command.split(":", 1)[1])))
+            volume_levels[chat_id] = volume
+            if volume > 0:
+                unmuted_volume_levels[chat_id] = volume
             await calls.change_volume_call(chat_id, volume)
+        elif command in ("volume_up", "volume_down"):
+            step = 10 if command == "volume_up" else -10
+            volume = max(0, min(200, volume_levels[chat_id] + step))
+            volume_levels[chat_id] = volume
+            if volume > 0:
+                unmuted_volume_levels[chat_id] = volume
+            await calls.change_volume_call(chat_id, volume)
+            await client.send_message(chat_id, f"🔊 میزان صدا: {volume}%")
+        elif command == "mute":
+            if volume_levels[chat_id] > 0:
+                unmuted_volume_levels[chat_id] = volume_levels[chat_id]
+                volume_levels[chat_id] = 0
+            else:
+                volume_levels[chat_id] = unmuted_volume_levels[chat_id] or 100
+            await calls.change_volume_call(chat_id, volume_levels[chat_id])
+            await client.send_message(
+                chat_id,
+                "🔇 صدا قطع شد." if volume_levels[chat_id] == 0 else
+                f"🔊 صدا وصل شد: {volume_levels[chat_id]}%",
+            )
         log.info("Applied %s in voice chat %s", command, chat_id)
     except Exception:
         log.exception("Voice-chat control failed in %s", chat_id)
