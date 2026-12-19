@@ -1,0 +1,64 @@
+name: Python checks
+
+on:
+  pull_request:
+    branches:
+      - main
+      - feat/nava-music-free-bot-20261215
+  push:
+    branches:
+      - main
+      - feat/nava-music-free-bot-20261215
+      - feat/nava-music-online-search-20261215
+      - feat/nava-music-auto-play-jamendo-20261215
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bot-tests:
+    name: Bot syntax and database tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install bot dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Compile Python files
+        run: python -m compileall -q main.py jamendo_catalog.py tests voicechat-legacy voicechat-bridge
+      - name: Run database tests
+        run: python -m unittest discover -s tests -v
+
+  voicechat-bridge:
+    name: Voice-chat companion import test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: voicechat-bridge/requirements.txt
+      - name: Install voice-chat dependencies
+        run: python -m pip install --disable-pip-version-check -r voicechat-bridge/requirements.txt
+      - name: Verify installed PyTgCalls 3.0.1 sync facade
+        run: python -c "import inspect, pyrogram, pytgcalls, ntgcalls; from pytgcalls import PyTgCalls, filters, idle; import jamendo_catalog; names=('run','start','play','pause','resume','leave_call','change_volume_call','on_update'); assert all(callable(getattr(PyTgCalls,name,None)) for name in names); assert not inspect.iscoroutinefunction(PyTgCalls.run); assert not inspect.iscoroutinefunction(PyTgCalls.play); assert callable(filters.stream_end) and callable(idle); print('PyTgCalls 3.0.1 synchronous facade and stream/control API verified')"
