@@ -601,7 +601,7 @@ async def text_message(u,ctx):
     if u.effective_chat.type == ChatType.PRIVATE:
         companion_raw = get_setting("voicechat_companion_id")
         if companion_raw and int(companion_raw) == uid:
-            delivery_match = re.fullmatch(r"#NAVA_(ACK|NACK):(-?\\d+):(\\d+)", value)
+            delivery_match = re.fullmatch(r"#NAVA_(ACK|NACK):(-?\d+):(\d+)", value)
             if delivery_match:
                 action, chat_text, queue_text = delivery_match.groups()
                 chat_id, queue_id = int(chat_text), int(queue_text)
@@ -628,7 +628,7 @@ async def text_message(u,ctx):
                         log.exception("Could not report companion delivery failure for %s", chat_id)
                 return
 
-            next_match = re.fullmatch(r"#NAVA_NEXT:(-?\\d+)", value)
+            next_match = re.fullmatch(r"#NAVA_NEXT:(-?\d+)", value)
             if next_match:
                 chat_id = int(next_match.group(1))
                 with db() as c:
@@ -1306,7 +1306,7 @@ async def dispatch_saved_queue_track(bot, chat_id):
                 return False
 
         marker = f"#NAVA_PLAY:{chat_id}:{row['queue_id']}"
-        caption = marker + "\\n🎵 " + row["title"]
+        caption = marker + "\n🎵 " + row["title"]
         entities = [MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))]
         try:
             await bot.send_audio(
@@ -1338,6 +1338,23 @@ async def next_cmd(u,ctx):
         log.exception("Failed to send queued track")
         return await u.effective_message.reply_text("ارسال آهنگ ناموفق بود؛ مورد از صف حذف نشد.")
     if not sent:
+        with db() as c:
+            in_flight = c.execute(
+                "SELECT 1 FROM group_queue WHERE chat_id=? AND dispatched_at IS NOT NULL LIMIT 1",
+                (chat.id,),
+            ).fetchone()
+            pending = c.execute(
+                "SELECT COUNT(*) AS n FROM group_queue WHERE chat_id=?",
+                (chat.id,),
+            ).fetchone()["n"]
+        if in_flight:
+            return await u.effective_message.reply_text(
+                "یک آهنگ در حال انتقال به حساب پخش‌کننده است؛ پس از تأیید دریافت، مورد بعدی خودکار ارسال می‌شود."
+            )
+        if pending:
+            return await u.effective_message.reply_text(
+                "آهنگ در صف ذخیره‌شده باقی مانده، اما انتقال آن شروع نشد؛ وضعیت همراه را بررسی کن و دوباره /next بزن."
+            )
         return await u.effective_message.reply_text("صف خالی است.")
     await u.effective_message.reply_text(
         "✅ آهنگ به صف پخش زنده فرستاده شد؛ بعد از پایان آهنگ‌های در حال پخش، نوبتش می‌رسد."
