@@ -145,6 +145,44 @@ def add_track(file_id, file_unique_id, title, artist="", duration=0, added_by=No
         return row["id"]
 
 
+def enqueue_group_track(chat_id, user_id, track_id):
+    """Atomically append a library track to a group's persistent queue."""
+    with db() as c:
+        cursor = c.execute(
+            "INSERT INTO group_queue(chat_id,user_id,track_id,position) "
+            "SELECT ?,?,?,COALESCE(MAX(position),0)+1 FROM group_queue WHERE chat_id=?",
+            (chat_id, user_id, track_id, chat_id),
+        )
+        row = c.execute(
+            "SELECT position FROM group_queue WHERE id=?",
+            (cursor.lastrowid,),
+        ).fetchone()
+        return row["position"]
+
+
+async def send_saved_queue_summary(message, chat_id):
+    """Display the persistent library queue; the companion separately displays live playback."""
+    with db() as c:
+        rows = c.execute(
+            "SELECT q.position,t.title,t.artist FROM group_queue q "
+            "JOIN tracks t ON t.id=q.track_id WHERE q.chat_id=? "
+            "ORDER BY q.position,q.id LIMIT 10",
+            (chat_id,),
+        ).fetchall()
+
+    if rows:
+        lines = ["📚 صف ذخیره‌شده کتابخانه:"]
+        lines.extend(
+            f"{row['position']}. {row['title']}"
+            + (f" — {row['artist']}" if row["artist"] else "")
+            for row in rows
+        )
+    else:
+        lines = ["📚 صف ذخیره‌شده کتابخانه خالی است."]
+    lines.append("وضعیت آهنگ جاری و صف آنلاین در پیام جداگانهٔ همراه پخش نمایش داده می‌شود.")
+    await message.reply_text("\n".join(lines))
+
+
 def menu():
     return K([[B("🎧 جست‌وجو و پخش",callback_data="search"),B("🎵 کتابخانه",callback_data="library")],
               [B("❤️ علاقه‌مندی‌ها",callback_data="favs"),B("📂 پلی‌لیست‌ها",callback_data="pls")],
@@ -818,9 +856,8 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             return await q.message.reply_text("افزودن به صف فقط داخل گروه امکان‌پذیر است.")
         tid=int(d.split(":")[1])
         chat_id = q.message.chat.id
+        pos = enqueue_group_track(chat_id, uid, tid)
         with db() as c:
-            pos=c.execute("SELECT COALESCE(MAX(position),0)+1 n FROM group_queue WHERE chat_id=?",(chat_id,)).fetchone()["n"]
-            c.execute("INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",(chat_id,uid,tid,pos))
             companion_ready = c.execute(
                 "SELECT 1 FROM voicechat_companion_groups WHERE chat_id=?",
                 (chat_id,),
@@ -862,6 +899,8 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             if member.status not in ("administrator", "creator"):
                 return await q.message.reply_text("کنترل توقف و تنظیم صدا فقط برای مدیران گروه فعال است.")
         await send_bridge_marker(ctx.bot, q.message.chat.id, command)
+        if command == "queue":
+            await send_saved_queue_summary(q.message, q.message.chat.id)
     elif d=="stats":
         with db() as c:
             users=c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
@@ -884,7 +923,11 @@ async def chatid_cmd(u,ctx):
 
 
 async def queue_cmd(u,ctx):
-    await send_bridge_control(u, ctx, "queue", require_admin=False)
+    chat = u.effective_chat
+    if chat is None or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return await u.effective_message.reply_text("نمایش صف فقط داخل گروه فعال است.")
+    await send_bridge_marker(ctx.bot, chat.id, "queue")
+    await send_saved_queue_summary(u.effective_message, chat.id)
 
 
 async def now_cmd(u,ctx):
