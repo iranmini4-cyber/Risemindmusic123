@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ class DatabaseTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.previous_db_path = main.DB_PATH
         main.DB_PATH = Path(self.temp_dir.name) / "test.sqlite3"
+        main.saved_queue_locks = {}
         main.init_db()
 
     def tearDown(self):
@@ -115,6 +117,86 @@ class DatabaseTests(unittest.TestCase):
                     "INSERT INTO favorites(user_id,track_id) VALUES(?,?)",
                     (1, 999999),
                 )
+
+
+    def test_saved_group_queue_dispatches_next_track_and_compacts_positions(self):
+        first_id = main.add_track("file-1", "queue-1", "First", "Artist", 100)
+        second_id = main.add_track("file-2", "queue-2", "Second", "Artist", 120)
+        with main.db() as conn:
+            conn.execute(
+                "INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",
+                (-100123, 501, first_id, 1),
+            )
+            conn.execute(
+                "INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",
+                (-100123, 502, second_id, 2),
+            )
+
+        class FakeBot:
+            def __init__(self):
+                self.sent = []
+
+            async def send_audio(self, **kwargs):
+                self.sent.append(kwargs)
+
+        bot = FakeBot()
+        sent = asyncio.run(main.dispatch_saved_queue_track(bot, -100123))
+
+        self.assertTrue(sent)
+        self.assertEqual(len(bot.sent), 1)
+        self.assertEqual(bot.sent[0]["audio"], "file-1")
+        self.assertTrue(bot.sent[0]["caption"].startswith("#NAVA_PLAY:"))
+        with main.db() as conn:
+            remaining = conn.execute(
+                "SELECT track_id,position FROM group_queue WHERE chat_id=? ORDER BY position",
+                (-100123,),
+            ).fetchall()
+            plays = conn.execute(
+                "SELECT plays FROM tracks WHERE id=?",
+                (first_id,),
+            ).fetchone()["plays"]
+            history = conn.execute(
+                "SELECT user_id,track_id FROM history ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+
+        self.assertEqual([(row["track_id"], row["position"]) for row in remaining], [(second_id, 1)])
+        self.assertEqual(plays, 1)
+        self.assertEqual((history["user_id"], history["track_id"]), (501, first_id))
+
+    def test_saved_group_queue_keeps_item_when_telegram_send_fails(self):
+        track_id = main.add_track("file-1", "queue-fail", "Keep me")
+        with main.db() as conn:
+            conn.execute(
+                "INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",
+                (-100123, 501, track_id, 1),
+            )
+
+        class FailingBot:
+            async def send_audio(self, **kwargs):
+                raise RuntimeError("Telegram send failed")
+
+        with self.assertRaises(RuntimeError):
+            asyncio.run(main.dispatch_saved_queue_track(FailingBot(), -100123))
+
+        with main.db() as conn:
+            queued = conn.execute(
+                "SELECT COUNT(*) AS n FROM group_queue WHERE chat_id=? AND track_id=?",
+                (-100123, track_id),
+            ).fetchone()["n"]
+            plays = conn.execute(
+                "SELECT plays FROM tracks WHERE id=?",
+                (track_id,),
+            ).fetchone()["plays"]
+
+        self.assertEqual(queued, 1)
+        self.assertEqual(plays, 0)
+
+    def test_saved_group_queue_dispatch_returns_false_when_empty(self):
+        class FakeBot:
+            async def send_audio(self, **kwargs):
+                raise AssertionError("No audio should be sent for an empty queue")
+
+        self.assertFalse(asyncio.run(main.dispatch_saved_queue_track(FakeBot(), -100123)))
 
 
 if __name__ == "__main__":
