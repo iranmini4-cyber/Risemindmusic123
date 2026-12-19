@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import re
+import secrets
 import sys
 import time
 from collections import defaultdict, deque
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from pyrogram import Client, filters
+from pyrogram.raw import functions
 from pytgcalls import PyTgCalls, filters as call_filters
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -56,8 +58,6 @@ log = logging.getLogger("nava-music-voicechat")
 
 if not API_ID or not API_HASH:
     raise SystemExit("Set API_ID and API_HASH from my.telegram.org before starting the companion.")
-if not ALLOWED_CHAT_IDS:
-    raise SystemExit("Set ALLOWED_CHAT_IDS to one or more group IDs. Use /chatid in each group first.")
 if not JAMENDO_CLIENT_ID:
     log.warning("JAMENDO_CLIENT_ID is missing; online tracks cannot be resolved.")
 
@@ -93,7 +93,8 @@ def trusted_bot_message(message):
 
 
 def allowed_chat(chat_id):
-    return chat_id in ALLOWED_CHAT_IDS
+    # An empty list means groups are activated dynamically by the trusted Bot API bot.
+    return not ALLOWED_CHAT_IDS or chat_id in ALLOWED_CHAT_IDS
 
 
 def cleanup_item(item):
@@ -107,6 +108,26 @@ def cleanup_item(item):
             log.exception("Could not remove temporary media file %s", path)
 
 
+
+
+async def ensure_voice_chat_exists(chat_id):
+    """Create the group call when none is active; reuse an already-running call."""
+    peer = await client.resolve_peer(chat_id)
+    try:
+        await client.invoke(
+            functions.phone.CreateGroupCall(
+                peer=peer,
+                random_id=secrets.randbelow(2**31),
+                title="Nava Music",
+            )
+        )
+        log.info("Created voice chat in group %s", chat_id)
+        await asyncio.sleep(1)
+    except Exception as exc:
+        if "GROUPCALL_ALREADY_STARTED" in str(exc).upper():
+            log.info("Reusing active voice chat in group %s", chat_id)
+            return
+        raise RuntimeError(f"Could not create or access the group voice chat: {exc}") from exc
 
 
 async def start_next_track(chat_id):
@@ -142,6 +163,7 @@ async def start_next_track(chat_id):
                     source = item.get("path")
                 if not source:
                     raise RuntimeError("The queued media source is empty.")
+                await ensure_voice_chat_exists(chat_id)
                 current_tracks[chat_id] = item
                 await calls.play(chat_id, source)
             except Exception:
@@ -509,6 +531,35 @@ async def handle_marked_control(_, message):
             log.exception("Could not send playback error message")
 
 
+@client.on_message(filters.private & filters.incoming & filters.text)
+async def handle_private_bot_instructions(_, message):
+    """Accept one-time group invite instructions only from the configured bot."""
+    if not trusted_bot_message(message):
+        return
+    text = (message.text or "").strip()
+    join_match = re.fullmatch(r"#NAVA_JOIN:(-?\\d+):(https?://\\S+)", text)
+    if join_match:
+        chat_id = int(join_match.group(1))
+        invite_link = join_match.group(2)
+        if not allowed_chat(chat_id):
+            log.warning("Ignored invite for non-allowlisted group %s", chat_id)
+            return
+        try:
+            await client.join_chat(invite_link)
+            log.info("Playback account joined group %s using the bot invite", chat_id)
+        except Exception as exc:
+            if "USER_ALREADY_PARTICIPANT" in str(exc).upper():
+                log.info("Playback account was already in group %s", chat_id)
+            else:
+                log.exception("Could not join group %s from the bot invite", chat_id)
+                return
+        return
+
+    promoted_match = re.fullmatch(r"#NAVA_PROMOTED:(-?\\d+)", text)
+    if promoted_match:
+        log.info("Bot confirmed voice-chat management permission in group %s", promoted_match.group(1))
+
+
 @calls.on_update(call_filters.stream_end())
 async def on_stream_end(_, update):
     chat_id = update.chat_id
@@ -525,12 +576,25 @@ async def on_stream_end(_, update):
     await start_next_track(chat_id)
 
 
+async def register_companion_account():
+    """Open the bot private chat and register this MTProto account once."""
+    async with client:
+        account = await client.get_me()
+        log.info("Authorised voice-chat account: %s (id=%s)", account.first_name, account.id)
+        await client.send_message(BOT_USERNAME, "/start nava_companion")
+        log.info("Sent one-time companion registration to @%s", BOT_USERNAME)
+
+
 def main():
     log.info("Starting Nava Music voice-chat companion")
-    log.info("Trusted BotFather username: @%s", BOT_USERNAME)
+    log.info("Trusted Bot API bot: @%s", BOT_USERNAME)
     if ALLOWED_CHAT_IDS:
-        log.info("Restricted to %s group(s)", len(ALLOWED_CHAT_IDS))
-    # py-tgcalls 3.0.1 exposes a sync facade: run() starts the loop and blocks.
+        log.info("Restricted to %s configured group(s)", len(ALLOWED_CHAT_IDS))
+    else:
+        log.info("Group access is dynamic: only marked commands from the trusted bot are accepted")
+    # Register once in the Bot API bot private chat before PyTgCalls takes over the client loop.
+    client.run(register_companion_account())
+    # PyTgCalls 3.0.1 exposes a synchronous run() facade that starts and idles the client.
     calls.run()
 
 
