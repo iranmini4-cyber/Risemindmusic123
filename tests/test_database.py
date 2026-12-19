@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import unittest
 from pathlib import Path
@@ -93,6 +94,25 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(favorite_count, 1)
         self.assertEqual(playlist_count, 1)
         self.assertEqual(queue_count, 1)
+
+
+    def test_group_queue_positions_are_unique_under_concurrent_adds(self):
+        track_id = main.add_track("file-queue", "queue-concurrent", "Shared track")
+
+        def enqueue(index):
+            return main.enqueue_group_track(-100123, 700 + index, track_id)
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            positions = list(pool.map(enqueue, range(12)))
+
+        self.assertEqual(sorted(positions), list(range(1, 13)))
+        with main.db() as conn:
+            saved = conn.execute(
+                "SELECT position FROM group_queue WHERE chat_id=? ORDER BY position",
+                (-100123,),
+            ).fetchall()
+        self.assertEqual([row["position"] for row in saved], list(range(1, 13)))
+
 
     def test_companion_group_registry_is_idempotent(self):
         with main.db() as conn:
