@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -64,7 +64,23 @@ def init_db():
         CREATE TABLE IF NOT EXISTS group_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id INTEGER,user_id INTEGER,track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE,position INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE INDEX IF NOT EXISTS idx_tracks_name ON tracks(title,artist);
         CREATE INDEX IF NOT EXISTS idx_queue ON group_queue(chat_id,position);
+        CREATE TABLE IF NOT EXISTS bot_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL);
         """)
+
+
+def get_setting(key, default=None):
+    with db() as c:
+        row = c.execute("SELECT setting_value FROM bot_settings WHERE setting_key=?", (key,)).fetchone()
+    return row["setting_value"] if row else default
+
+
+def set_setting(key, value):
+    with db() as c:
+        c.execute(
+            "INSERT INTO bot_settings(setting_key,setting_value) VALUES(?,?) "
+            "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+            (key, str(value)),
+        )
 
 
 def owner(uid): return uid in OWNERS
@@ -168,6 +184,60 @@ def track_menu(tid, chat_type):
 
 async def start(u: Update, ctx: ContextTypes.DEFAULT_TYPE):
     arg=ctx.args[0] if ctx.args else ""
+    if arg == "nava_companion":
+        user = u.effective_user
+        if user is None or u.effective_chat.type != ChatType.PRIVATE:
+            return
+        current = get_setting("voicechat_companion_id")
+        if current and int(current) == user.id:
+            await u.effective_message.reply_text("✅ این حساب از قبل به‌عنوان پخش‌کننده نوا موزیک ثبت و تأیید شده است.")
+            return
+        if current and int(current) != user.id:
+            await u.effective_message.reply_text(
+                "یک حساب پخش‌کننده قبلاً ثبت شده است. برای تعویض آن، مالک ربات باید در گفت‌وگوی خصوصی /voicechat_reset را اجرا کند."
+            )
+            return
+        pending = get_setting("voicechat_companion_pending_id")
+        if pending and int(pending) != user.id:
+            await u.effective_message.reply_text(
+                "درخواست ثبت حساب دیگری در انتظار تأیید مالک ربات است. بعد از تعیین تکلیف آن دوباره تلاش کن."
+            )
+            return
+        is_new_request = pending is None
+        set_setting("voicechat_companion_pending_id", user.id)
+        if is_new_request:
+            sent = 0
+            keyboard = K([[
+                B("✅ تأیید این حساب", callback_data=f"vcpair:approve:{user.id}"),
+                B("رد درخواست", callback_data=f"vcpair:reject:{user.id}"),
+            ]])
+            for owner_id in OWNERS:
+                try:
+                    await ctx.bot.send_message(
+                        chat_id=owner_id,
+                        text=(
+                            "درخواست ثبت حساب پخش‌کننده نوا موزیک\n"
+                            f"نام: {user.full_name}\n"
+                            f"نام کاربری: @{user.username or 'ندارد'}\n"
+                            f"شناسه: {user.id}\n\n"
+                            "اگر این همان حسابی است که خودت برای پخش انتخاب کرده‌ای، تأیید کن."
+                        ),
+                        reply_markup=keyboard,
+                    )
+                    sent += 1
+                except Exception:
+                    log.exception("Could not send companion approval request to owner %s", owner_id)
+            if not sent:
+                with db() as c:
+                    c.execute("DELETE FROM bot_settings WHERE setting_key='voicechat_companion_pending_id'")
+                await u.effective_message.reply_text(
+                    "ربات نتوانست درخواست را به مالک ارسال کند. مقدار OWNER_IDS و گفت‌وگوی خصوصی مالک با ربات باید تنظیم باشد."
+                )
+                return
+        await u.effective_message.reply_text(
+            "درخواست ثبت این حساب برای مالک نوا موزیک فرستاده شد. پس از یک تأیید اولیه، دعوت به گروه و تنظیم مجوزها خودکار انجام می‌شود."
+        )
+        return
     inviter=int(arg[4:]) if arg.startswith("ref_") and arg[4:].isdigit() else None
     register(u.effective_user,inviter)
     await u.effective_message.reply_text(
@@ -186,7 +256,7 @@ async def help_cmd(u,ctx):
         "• وضعیت صف: /queue و آهنگ فعلی: /now.\n"
         "• کنترل مدیر گروه: /skip، /pause، /resume، /stop و /volume 50.\n"
         "• سیاست حریم خصوصی: /privacy؛ حذف اطلاعات حساب: /delete_my_data.\n\n"
-        "پخش زنده به همراه MTProto/PyTgCalls روی یک دستگاه روشن نیاز دارد. حساب همراه باید عضو گروه باشد و برای ساخت تماس جدید مجوز مدیریت ویس‌چت داشته باشد.",
+        "پخش زنده به سرویس همراه MTProto/PyTgCalls نیاز دارد. حساب پخش‌کننده پس از یک تأیید اولیه توسط مالک، خودکار به گروه دعوت و برای مدیریت ویس‌چت آماده می‌شود.",
         reply_markup=menu())
 
 
@@ -494,6 +564,36 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             "اطلاعات حساب و فعالیت‌های شخصی ذخیره‌شده حذف شد. "
             "آهنگ‌های موجود در کتابخانه مشترک باقی مانده‌اند، اما شناسه حساب از آن‌ها جدا شد."
         )
+    elif d.startswith("vcpair:"):
+        parts = d.split(":")
+        if chat_type != ChatType.PRIVATE or not owner(uid):
+            return await q.message.reply_text("فقط مالک ربات می‌تواند حساب پخش‌کننده را تأیید کند.")
+        if len(parts) != 3 or parts[1] not in {"approve", "reject"} or not parts[2].isdigit():
+            return await q.message.reply_text("درخواست تأیید معتبر نیست.")
+        companion_id = int(parts[2])
+        pending = get_setting("voicechat_companion_pending_id")
+        if not pending or int(pending) != companion_id:
+            return await q.edit_message_text("این درخواست قبلاً تعیین تکلیف شده یا منقضی است.")
+        if parts[1] == "reject":
+            with db() as c:
+                c.execute("DELETE FROM bot_settings WHERE setting_key='voicechat_companion_pending_id'")
+            await q.edit_message_text("درخواست ثبت حساب پخش‌کننده رد شد.")
+            try:
+                await ctx.bot.send_message(companion_id, "درخواست ثبت این حساب برای پخش نوا موزیک تأیید نشد.")
+            except Exception:
+                log.exception("Could not notify rejected companion account")
+            return
+        current = get_setting("voicechat_companion_id")
+        if current and int(current) != companion_id:
+            return await q.edit_message_text("حساب دیگری قبلاً ثبت شده است؛ ابتدا /voicechat_reset را اجرا کن.")
+        set_setting("voicechat_companion_id", companion_id)
+        with db() as c:
+            c.execute("DELETE FROM bot_settings WHERE setting_key='voicechat_companion_pending_id'")
+        await q.edit_message_text(f"✅ حساب پخش‌کننده با شناسه {companion_id} تأیید و ثبت شد.")
+        try:
+            await ctx.bot.send_message(companion_id, "✅ حساب شما برای پخش نوا موزیک تأیید شد. هنگام درخواست پخش، ربات شما را به گروه دعوت می‌کند.")
+        except Exception:
+            log.exception("Could not notify approved companion account")
     elif d=="menu":
         await q.message.reply_text("منوی اصلی:",reply_markup=menu())
     elif d=="search" or d=="online_search":
@@ -538,6 +638,9 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             return await q.message.reply_text("این نتیجه منقضی شده یا متعلق به درخواست‌کننده نیست؛ دوباره جست‌وجو کن.")
         if can_play != "1":
             return await q.message.reply_text("برای این قطعه لینک صوتی قابل‌پخش پیدا نشد.")
+        ready, reason = await ensure_voicechat_ready(ctx.bot, q.message.chat.id)
+        if not ready:
+            return await q.message.reply_text(reason)
         marker = f"#NAVA_PLAY:RADIOJAVAN:{track_id}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
@@ -586,6 +689,9 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         ):
             search_sessions.pop(token, None)
             return await q.message.reply_text("این نتیجه منقضی شده یا متعلق به درخواست‌کننده نیست؛ دوباره جست‌وجو کن.")
+        ready, reason = await ensure_voicechat_ready(ctx.bot, q.message.chat.id)
+        if not ready:
+            return await q.message.reply_text(reason)
         marker = f"#NAVA_PLAY:JAMENDO:{track_id}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
@@ -762,10 +868,133 @@ async def require_group_admin(u,ctx):
     return True
 
 
+
+voicechat_setup_locks = {}
+
+
+async def ensure_voicechat_ready(bot, chat_id):
+    """Invite the registered MTProto account and grant only video-chat management."""
+    lock = voicechat_setup_locks.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        companion_raw = get_setting("voicechat_companion_id")
+        if not companion_raw:
+            return False, (
+                "حساب پخش‌کننده هنوز ثبت نشده است. همراه ابری را یک‌بار اجرا کن؛ "
+                "خودش به گفت‌وگوی خصوصی نوا موزیک وصل و ثبت می‌شود."
+            )
+        companion_id = int(companion_raw)
+
+        chat = await bot.get_chat(chat_id)
+        if chat.type != ChatType.SUPERGROUP:
+            return False, (
+                "برای افزودن خودکار حساب پخش‌کننده، گروه باید سوپرگروه باشد. "
+                "گروه‌های قدیمی را از تنظیمات تلگرام به سوپرگروه ارتقا بده."
+            )
+
+        bot_member = await bot.get_chat_member(chat_id, bot.id)
+        if bot_member.status not in ("administrator", "creator"):
+            return False, "نوا موزیک باید در این گروه مدیر باشد."
+
+        required_rights = {
+            "دعوت کاربران (Invite Users)": getattr(bot_member, "can_invite_users", False),
+            "افزودن مدیران (Add Admins)": getattr(bot_member, "can_promote_members", False),
+            "مدیریت تماس صوتی (Manage Video Chats)": getattr(bot_member, "can_manage_video_chats", False),
+        }
+        missing = [name for name, enabled in required_rights.items() if not enabled]
+        if missing:
+            return False, (
+                "برای خودکارسازی کامل، این سه دسترسی را به مدیر نوا موزیک بده: "
+                + "، ".join(missing)
+                + "؛ سپس دوباره پخش را بزن."
+            )
+
+        member = await bot.get_chat_member(chat_id, companion_id)
+        if member.status in ("left", "kicked", "banned"):
+            invite = await bot.create_chat_invite_link(
+                chat_id=chat_id,
+                name="Nava Music player",
+                expire_date=datetime.now(timezone.utc) + timedelta(minutes=10),
+                member_limit=1,
+            )
+            # The account has already opened this bot in private during its
+            # one-time registration, so Bot API can deliver the invite directly.
+            await bot.send_message(
+                chat_id=companion_id,
+                text=f"#NAVA_JOIN:{chat_id}:{invite.invite_link}",
+            )
+            joined = False
+            for _ in range(30):
+                await asyncio.sleep(2)
+                member = await bot.get_chat_member(chat_id, companion_id)
+                if member.status not in ("left", "kicked", "banned"):
+                    joined = True
+                    break
+            # Revoke the invite immediately after use so the temporary link
+            # cannot be reused by another account during its expiry window.
+            await bot.revoke_chat_invite_link(chat_id=chat_id, invite_link=invite.invite_link)
+            if not joined:
+                return False, (
+                    "دعوت برای حساب پخش‌کننده ارسال شد، اما هنوز وارد گروه نشده است. "
+                    "مطمئن شو سرویس همراه Railway روشن است و حساب، ربات را مسدود نکرده است."
+                )
+
+        if member.status != "administrator" or not getattr(member, "can_manage_video_chats", False):
+            await bot.promote_chat_member(
+                chat_id=chat_id,
+                user_id=companion_id,
+                is_anonymous=False,
+                can_manage_chat=False,
+                can_delete_messages=False,
+                can_manage_video_chats=True,
+                can_restrict_members=False,
+                can_promote_members=False,
+                can_change_info=False,
+                can_invite_users=False,
+                can_post_messages=False,
+                can_edit_messages=False,
+                can_pin_messages=False,
+                can_manage_topics=False,
+            )
+
+        verified = await bot.get_chat_member(chat_id, companion_id)
+        if verified.status != "administrator" or not getattr(verified, "can_manage_video_chats", False):
+            return False, (
+                "حساب پخش‌کننده وارد گروه شد، اما تلگرام اعطای مجوز مدیریت ویس‌چت را تأیید نکرد. "
+                "دسترسی Add Admins نوا موزیک را بررسی کن."
+            )
+
+        await bot.send_message(
+            chat_id=companion_id,
+            text=f"#NAVA_PROMOTED:{chat_id}",
+        )
+        return True, None
+
+
+async def voicechat_reset_cmd(u, ctx):
+    user = u.effective_user
+    if user is None or not owner(user.id):
+        return await u.effective_message.reply_text("این دستور فقط برای مالک ربات فعال است.")
+    if u.effective_chat.type != ChatType.PRIVATE:
+        return await u.effective_message.reply_text("برای امنیت، این دستور را در گفت‌وگوی خصوصی اجرا کن.")
+    with db() as c:
+        c.execute(
+            "DELETE FROM bot_settings WHERE setting_key IN "
+            "('voicechat_companion_id','voicechat_companion_pending_id')"
+        )
+    await u.effective_message.reply_text(
+        "ثبت حساب پخش‌کننده پاک شد. حساب جدید با اجرای همراه و ارسال خودکار /start nava_companion ثبت می‌شود."
+    )
+
+
 async def next_cmd(u,ctx):
     if not await require_group_admin(u,ctx):
         return
     chat = u.effective_chat
+    if chat.type != ChatType.SUPERGROUP:
+        return await u.effective_message.reply_text("پخش خودکار ویس‌چت فقط در سوپرگروه پشتیبانی می‌شود.")
+    ready, reason = await ensure_voicechat_ready(ctx.bot, chat.id)
+    if not ready:
+        return await u.effective_message.reply_text(reason)
     with db() as c:
         row = c.execute(
             "SELECT q.id AS queue_id,q.user_id AS queued_by,q.position AS queue_position,t.* "
@@ -902,7 +1131,7 @@ def main():
         ("queue",queue_cmd),("now",now_cmd),("skip",skip_cmd),("next",next_cmd),
         ("chatid",chatid_cmd),("pause",pause_cmd),("resume",resume_cmd),
         ("stop",stop_cmd),("volume",volume_cmd),("mute",mute_cmd),
-        ("admin",admin_cmd),("backup",backup_cmd),
+        ("admin",admin_cmd),("backup",backup_cmd),("voicechat_reset",voicechat_reset_cmd),
     ]:
         app.add_handler(CommandHandler(cmd,fn))
     app.add_handler(CallbackQueryHandler(callback))
