@@ -1,0 +1,84 @@
+import sys
+import types
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import radiojavan_catalog
+
+
+class FakeRadioJavanClient:
+    def __init__(self):
+        self.queries = []
+
+    def search(self, query):
+        self.queries.append(query)
+        return SimpleNamespace(songs=[SimpleNamespace(id=123), SimpleNamespace(id=123)])
+
+    def get_song_by_id(self, track_id):
+        return SimpleNamespace(
+            id=track_id,
+            name="آهنگ آزمایشی",
+            artist="خواننده آزمایشی",
+            duration=215,
+            share_link="https://play.radiojavan.com/song/test-track",
+            hls_link="https://host2.mediacon-rj.app/media/hls/test.m3u8?token=abc",
+            thumbnail="https://play.radiojavan.com/images/test.jpg",
+        )
+
+
+class RadioJavanCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.client = FakeRadioJavanClient()
+        self.module = types.ModuleType("radiojavanapi")
+        self.module.Client = lambda: self.client
+        self.patch_module = patch.dict(sys.modules, {"radiojavanapi": self.module})
+        self.patch_module.start()
+        self.addCleanup(self.patch_module.stop)
+
+    def test_search_returns_deduplicated_persian_results(self):
+        results = radiojavan_catalog.search_tracks("محسن یگانه", limit=5)
+        self.assertEqual(self.client.queries, ["محسن یگانه"])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "123")
+        self.assertEqual(results[0]["title"], "آهنگ آزمایشی")
+        self.assertTrue(results[0]["playback_available"])
+
+    def test_fetch_resolves_hls_stream(self):
+        result = radiojavan_catalog.fetch_track("123")
+        self.assertEqual(result["stream_url"], "https://host2.mediacon-rj.app/media/hls/test.m3u8?token=abc")
+
+    def test_rejects_non_https_or_untrusted_stream_urls(self):
+        song = SimpleNamespace(
+            id=123,
+            name="Track",
+            artist="Artist",
+            share_link="https://play.radiojavan.com/song/test-track",
+            hls_link="https://evil.example/stream.m3u8",
+        )
+        result = radiojavan_catalog._normalise_song(song)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["stream_url"], "")
+        self.assertFalse(result["playback_available"])
+        with self.assertRaises(radiojavan_catalog.RadioJavanError):
+            radiojavan_catalog.fetch_track("not-an-id")
+
+    def test_rejects_untrusted_share_links(self):
+        song = SimpleNamespace(
+            id=123,
+            name="Track",
+            artist="Artist",
+            share_link="https://radiojavan.com.evil.example/song/test",
+            permlink="",
+            hls_link="https://host2.mediacon-rj.app/media/hls/test.m3u8",
+        )
+        self.assertIsNone(radiojavan_catalog._normalise_song(song))
+
+    def test_missing_dependency_is_reported_cleanly(self):
+        with patch.dict(sys.modules, {"radiojavanapi": None}):
+            with self.assertRaises(radiojavan_catalog.RadioJavanError):
+                radiojavan_catalog._new_client()
+
+
+if __name__ == "__main__":
+    unittest.main()

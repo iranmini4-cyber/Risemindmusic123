@@ -23,6 +23,7 @@ from jamendo_catalog import (  # noqa: E402
     download_track_file,
     fetch_track,
 )
+from radiojavan_catalog import RadioJavanError, fetch_track as fetch_radiojavan_track  # noqa: E402
 
 API_ID = int(os.getenv("API_ID", "0"))
 API_HASH = os.getenv("API_HASH", "").strip()
@@ -103,6 +104,16 @@ async def start_next_track(chat_id):
                         "shareurl": fresh["shareurl"],
                     })
                     source = fresh["audio"]
+                elif item.get("kind") == "radiojavan":
+                    # Resolve a fresh official-hosted HLS URL just before streaming.
+                    fresh = await asyncio.to_thread(fetch_radiojavan_track, item["track_id"])
+                    item.update({
+                        "title": fresh["title"],
+                        "artist": fresh["artist"],
+                        "duration": fresh["duration"],
+                        "shareurl": fresh["shareurl"],
+                    })
+                    source = fresh["stream_url"]
                 else:
                     source = item.get("path")
                 if not source:
@@ -127,7 +138,11 @@ async def start_next_track(chat_id):
             title = item.get("title") or "آهنگ"
             artist = item.get("artist") or ""
             artist_text = f" — {artist}" if artist else ""
-            provider = "Jamendo" if item.get("kind") == "jamendo" else "کتابخانه نوا موزیک"
+            provider = (
+                "Radio Javan" if item.get("kind") == "radiojavan"
+                else "Jamendo" if item.get("kind") == "jamendo"
+                else "کتابخانه نوا موزیک"
+            )
             source_lines = [f"منبع: {provider}"]
             if item.get("license_url"):
                 source_lines.append(f"مجوز: {item['license_url']}")
@@ -183,6 +198,23 @@ async def enqueue_jamendo(chat_id, track_id):
         "artist": item["artist"],
         "duration": item["duration"],
         "license_url": item["license_url"],
+        "shareurl": item["shareurl"],
+    })
+
+
+async def enqueue_radiojavan(chat_id, track_id):
+    try:
+        item = await asyncio.to_thread(fetch_radiojavan_track, track_id)
+    except RadioJavanError as exc:
+        log.warning("Radio Javan track %s unavailable: %s", track_id, exc)
+        await client.send_message(chat_id, "این آهنگ در حال حاضر لینک پخش زندهٔ قابل‌استفاده ندارد.")
+        return
+    await enqueue_item(chat_id, {
+        "kind": "radiojavan",
+        "track_id": str(track_id),
+        "title": item["title"],
+        "artist": item["artist"],
+        "duration": item["duration"],
         "shareurl": item["shareurl"],
     })
 
@@ -305,6 +337,11 @@ async def handle_marked_control(_, message):
     play_match = re.fullmatch(r"#NAVA_PLAY:JAMENDO:(\d+)", text)
     if play_match:
         await enqueue_jamendo(chat_id, play_match.group(1))
+        return
+
+    radiojavan_match = re.fullmatch(r"#NAVA_PLAY:RADIOJAVAN:(\d+)", text)
+    if radiojavan_match:
+        await enqueue_radiojavan(chat_id, radiojavan_match.group(1))
         return
 
     download_match = re.fullmatch(r"#NAVA_DOWNLOAD:JAMENDO:(\d+)", text)

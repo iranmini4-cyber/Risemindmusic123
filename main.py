@@ -17,6 +17,7 @@ from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks_page
+from radiojavan_catalog import RadioJavanError, search_tracks as search_radiojavan_tracks
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
@@ -173,9 +174,8 @@ async def privacy_cmd(u, ctx):
         "۳) فایل‌های صوتی‌ای که مدیر به کتابخانه مشترک اضافه می‌کند با شناسه فایل تلگرام "
         "و مشخصات آهنگ ذخیره می‌شوند؛ حذف حساب، آهنگ‌های مشترک را پاک نمی‌کند، اما ارتباط "
         "شناسه مدیر با آن آهنگ‌ها حذف می‌شود.\n"
-        "۴) عبارت جست‌وجوی موسیقی برای دریافت نتایج به API جمنـدو فرستاده می‌شود؛ شناسه "
-        "تلگرام شما همراه عبارت جست‌وجو برای Jamendo ارسال نمی‌شود. تلگرام و Jamendo "
-        "طبق سیاست‌های خودشان داده‌های لازم برای ارائه سرویس را پردازش می‌کنند.\n"
+        "۴) عبارت جست‌وجوی موسیقی ابتدا برای منبع Radio Javan ارسال می‌شود؛ اگر نتیجه‌ای پیدا نشود یا منبع موقتاً در دسترس نباشد، "
+        "در صورت فعال بودن به Jamendo هم فرستاده می‌شود. شناسه تلگرام همراه عبارت جست‌وجو ارسال نمی‌شود.\n"
         "۵) داده‌ها برای اجرای ربات و امکانات آن استفاده می‌شوند و توسط ربات فروخته "
         "نمی‌شوند. گزارش‌های فنی میزبان ممکن است طبق نگهداری همان میزبان باقی بمانند.\n"
         "۶) برای حذف اطلاعات حساب، /delete_my_data را در گفت‌وگوی خصوصی ربات بفرستید. "
@@ -213,7 +213,7 @@ async def show_list(message, rows, label):
     await message.reply_text(label,reply_markup=K(buttons))
 
 
-async def show_jamendo_results(message, query, offset=0, requester_id=None):
+async def show_jamendo_results(message, query, offset=0, requester_id=None, enforce_cooldown=True):
     query = " ".join((query or "").split())[:100]
     if not query:
         await message.reply_text("نام آهنگ یا خواننده را بعد از /play بنویس.")
@@ -229,10 +229,10 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None):
         sender = getattr(message, "from_user", None)
         requester_id = sender.id if sender else None
     now = time.monotonic()
-    if requester_id is not None:
+    if requester_id is not None and enforce_cooldown:
         last_search = search_cooldowns.get(requester_id, 0)
         if now - last_search < SEARCH_COOLDOWN_SECONDS:
-            await message.reply_text("برای جلوگیری از محدود شدن API، بین جست‌وجوها دو ثانیه فاصله بگذار.")
+            await message.reply_text("برای جلوگیری از محدود شدن منبع موسیقی، بین جست‌وجوها دو ثانیه فاصله بگذار.")
             return
         search_cooldowns[requester_id] = now
         for user_id, last in list(search_cooldowns.items()):
@@ -295,6 +295,73 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None):
     await message.reply_text("\n\n".join(lines), reply_markup=K(buttons), disable_web_page_preview=True)
 
 
+async def show_music_results(message, query, requester_id=None):
+    """Search Radio Javan first; use Jamendo only as an international fallback."""
+    query = " ".join((query or "").split())[:100]
+    if not query:
+        await message.reply_text("نام آهنگ یا خواننده را بنویس.")
+        return
+    if message.chat.type not in (ChatType.PRIVATE, ChatType.GROUP, ChatType.SUPERGROUP):
+        await message.reply_text("جست‌وجوی موسیقی در گفت‌وگوی خصوصی ربات یا گروه فعال است.")
+        return
+
+    if requester_id is None:
+        sender = getattr(message, "from_user", None)
+        requester_id = sender.id if sender else None
+    now = time.monotonic()
+    if requester_id is not None:
+        last_search = search_cooldowns.get(requester_id, 0)
+        if now - last_search < SEARCH_COOLDOWN_SECONDS:
+            await message.reply_text("برای جلوگیری از محدود شدن منبع موسیقی، بین جست‌وجوها دو ثانیه فاصله بگذار.")
+            return
+        search_cooldowns[requester_id] = now
+        for user_id, last in list(search_cooldowns.items()):
+            if now - last > 3600:
+                search_cooldowns.pop(user_id, None)
+
+    try:
+        results = await asyncio.to_thread(search_radiojavan_tracks, query, 5)
+    except RadioJavanError as exc:
+        log.warning("Radio Javan search unavailable: %s", exc)
+        await message.reply_text("جست‌وجوی رادیوجوان موقتاً پاسخ نداد؛ منبع خارجی به‌عنوان جایگزین بررسی می‌شود.")
+        if os.getenv("JAMENDO_CLIENT_ID", "").strip():
+            await show_jamendo_results(message, query, requester_id=requester_id, enforce_cooldown=False)
+        return
+
+    if results:
+        lines = [f"نتایج رادیوجوان برای «{query}» :", ""]
+        buttons = []
+        for index, item in enumerate(results, start=1):
+            mins, secs = divmod(max(0, item["duration"]), 60)
+            playback_text = "" if item["playback_available"] else " — پخش زنده برای این قطعه در دسترس نیست"
+            lines.append(
+                f"{index}. {item['title']} — {item['artist']} ({mins}:{secs:02d}){playback_text}\n"
+                f"منبع: {item['shareurl']}"
+            )
+            if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+                row = []
+                if item["playback_available"]:
+                    row.append(B("▶️ پخش در ویس‌چت", callback_data=f"rjplay:{item['id']}"))
+                row.append(B("🔗 مشاهده در رادیوجوان", url=item["shareurl"]))
+                buttons.append(row)
+            else:
+                buttons.append([B("🔗 مشاهده در رادیوجوان", url=item["shareurl"])])
+        lines.extend(["", "منبع اصلی موسیقی ایرانی: Radio Javan"])
+        await message.reply_text(
+            "\n\n".join(lines),
+            reply_markup=K(buttons),
+            disable_web_page_preview=True,
+        )
+        return
+
+    if os.getenv("JAMENDO_CLIENT_ID", "").strip():
+        await show_jamendo_results(message, query, requester_id=requester_id, enforce_cooldown=False)
+    else:
+        await message.reply_text(
+            f"در رادیوجوان برای «{query}» نتیجه‌ای پیدا نشد و منبع مکمل خارجی هم تنظیم نشده است."
+        )
+
+
 def create_search_session(query, chat_id, user_id, now):
     for token, session in list(search_sessions.items()):
         if now - session["created_at"] > SEARCH_SESSION_TTL:
@@ -318,7 +385,7 @@ async def play_cmd(u,ctx):
     if not query:
         await u.effective_message.reply_text("روش استفاده: /play نام آهنگ یا خواننده")
         return
-    await show_jamendo_results(u.effective_message, query)
+    await show_music_results(u.effective_message, query)
 
 
 async def search_cmd(u,ctx):
@@ -339,7 +406,7 @@ async def text_message(u,ctx):
         except sqlite3.IntegrityError:
             await u.effective_message.reply_text("این نام قبلاً استفاده شده است.",reply_markup=menu())
         return
-    await show_jamendo_results(u.effective_message, value)
+    await show_music_results(u.effective_message, value)
 
 
 async def audio_message(u,ctx):
@@ -408,6 +475,16 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             offset=int(offset_text),
             requester_id=uid,
         )
+    elif d.startswith("rjplay:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("این دکمه را در گروهی که ربات عضو آن است استفاده کن.")
+        track_id = d.split(":", 1)[1]
+        if not track_id.isdigit():
+            return await q.message.reply_text("شناسه آهنگ رادیوجوان معتبر نیست.")
+        marker = f"#NAVA_PLAY:RADIOJAVAN:{track_id}"
+        entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
+        await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
+        await q.message.reply_text("درخواست پخش رادیوجوان به همراه ویس‌چت ارسال شد.")
     elif d.startswith("jamplay:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("این دکمه را در گروهی که ربات عضو آن است استفاده کن.")
