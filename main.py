@@ -189,15 +189,54 @@ async def start(u: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if user is None or u.effective_chat.type != ChatType.PRIVATE:
             return
         current = get_setting("voicechat_companion_id")
+        if current and int(current) == user.id:
+            await u.effective_message.reply_text("✅ این حساب از قبل به‌عنوان پخش‌کننده نوا موزیک ثبت و تأیید شده است.")
+            return
         if current and int(current) != user.id:
             await u.effective_message.reply_text(
                 "یک حساب پخش‌کننده قبلاً ثبت شده است. برای تعویض آن، مالک ربات باید در گفت‌وگوی خصوصی /voicechat_reset را اجرا کند."
             )
             return
-        set_setting("voicechat_companion_id", user.id)
+        pending = get_setting("voicechat_companion_pending_id")
+        if pending and int(pending) != user.id:
+            await u.effective_message.reply_text(
+                "درخواست ثبت حساب دیگری در انتظار تأیید مالک ربات است. بعد از تعیین تکلیف آن دوباره تلاش کن."
+            )
+            return
         register(user)
+        is_new_request = pending is None
+        set_setting("voicechat_companion_pending_id", user.id)
+        if is_new_request:
+            sent = 0
+            keyboard = K([[
+                B("✅ تأیید این حساب", callback_data=f"vcpair:approve:{user.id}"),
+                B("رد درخواست", callback_data=f"vcpair:reject:{user.id}"),
+            ]])
+            for owner_id in OWNERS:
+                try:
+                    await ctx.bot.send_message(
+                        chat_id=owner_id,
+                        text=(
+                            "درخواست ثبت حساب پخش‌کننده نوا موزیک\n"
+                            f"نام: {user.full_name}\n"
+                            f"نام کاربری: @{user.username or 'ندارد'}\n"
+                            f"شناسه: {user.id}\n\n"
+                            "اگر این همان حسابی است که خودت برای پخش انتخاب کرده‌ای، تأیید کن."
+                        ),
+                        reply_markup=keyboard,
+                    )
+                    sent += 1
+                except Exception:
+                    log.exception("Could not send companion approval request to owner %s", owner_id)
+            if not sent:
+                with db() as c:
+                    c.execute("DELETE FROM bot_settings WHERE setting_key='voicechat_companion_pending_id'")
+                await u.effective_message.reply_text(
+                    "ربات نتوانست درخواست را به مالک ارسال کند. مقدار OWNER_IDS و گفت‌وگوی خصوصی مالک با ربات باید تنظیم باشد."
+                )
+                return
         await u.effective_message.reply_text(
-            "✅ این حساب به‌عنوان همراه پخش نوا موزیک ثبت شد. از این پس ربات می‌تواند آن را به گروه‌ها دعوت کند و فقط مجوز مدیریت ویس‌چت را بدهد."
+            "درخواست ثبت این حساب برای مالک نوا موزیک فرستاده شد. پس از یک تأیید اولیه، دعوت به گروه و تنظیم مجوزها خودکار انجام می‌شود."
         )
         return
     inviter=int(arg[4:]) if arg.startswith("ref_") and arg[4:].isdigit() else None
@@ -526,6 +565,36 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             "اطلاعات حساب و فعالیت‌های شخصی ذخیره‌شده حذف شد. "
             "آهنگ‌های موجود در کتابخانه مشترک باقی مانده‌اند، اما شناسه حساب از آن‌ها جدا شد."
         )
+    elif d.startswith("vcpair:"):
+        parts = d.split(":")
+        if chat_type != ChatType.PRIVATE or not owner(uid):
+            return await q.message.reply_text("فقط مالک ربات می‌تواند حساب پخش‌کننده را تأیید کند.")
+        if len(parts) != 3 or parts[1] not in {"approve", "reject"} or not parts[2].isdigit():
+            return await q.message.reply_text("درخواست تأیید معتبر نیست.")
+        companion_id = int(parts[2])
+        pending = get_setting("voicechat_companion_pending_id")
+        if not pending or int(pending) != companion_id:
+            return await q.edit_message_text("این درخواست قبلاً تعیین تکلیف شده یا منقضی است.")
+        if parts[1] == "reject":
+            with db() as c:
+                c.execute("DELETE FROM bot_settings WHERE setting_key='voicechat_companion_pending_id'")
+            await q.edit_message_text("درخواست ثبت حساب پخش‌کننده رد شد.")
+            try:
+                await ctx.bot.send_message(companion_id, "درخواست ثبت این حساب برای پخش نوا موزیک تأیید نشد.")
+            except Exception:
+                log.exception("Could not notify rejected companion account")
+            return
+        current = get_setting("voicechat_companion_id")
+        if current and int(current) != companion_id:
+            return await q.edit_message_text("حساب دیگری قبلاً ثبت شده است؛ ابتدا /voicechat_reset را اجرا کن.")
+        set_setting("voicechat_companion_id", companion_id)
+        with db() as c:
+            c.execute("DELETE FROM bot_settings WHERE setting_key='voicechat_companion_pending_id'")
+        await q.edit_message_text(f"✅ حساب پخش‌کننده با شناسه {companion_id} تأیید و ثبت شد.")
+        try:
+            await ctx.bot.send_message(companion_id, "✅ حساب شما برای پخش نوا موزیک تأیید شد. هنگام درخواست پخش، ربات شما را به گروه دعوت می‌کند.")
+        except Exception:
+            log.exception("Could not notify approved companion account")
     elif d=="menu":
         await q.message.reply_text("منوی اصلی:",reply_markup=menu())
     elif d=="search" or d=="online_search":
@@ -904,7 +973,10 @@ async def voicechat_reset_cmd(u, ctx):
     if u.effective_chat.type != ChatType.PRIVATE:
         return await u.effective_message.reply_text("برای امنیت، این دستور را در گفت‌وگوی خصوصی اجرا کن.")
     with db() as c:
-        c.execute("DELETE FROM bot_settings WHERE setting_key='voicechat_companion_id'")
+        c.execute(
+            "DELETE FROM bot_settings WHERE setting_key IN "
+            "('voicechat_companion_id','voicechat_companion_pending_id')"
+        )
     await u.effective_message.reply_text(
         "ثبت حساب پخش‌کننده پاک شد. حساب جدید با اجرای همراه و ارسال خودکار /start nava_companion ثبت می‌شود."
     )
