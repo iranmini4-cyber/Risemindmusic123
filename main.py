@@ -543,7 +543,7 @@ async def show_music_results(message, query, requester_id=None):
                 for index, item in enumerate(results, start=1)
             )
             lines.append("در حال حاضر منبع مکمل Jamendo هم تنظیم نشده است.")
-            await message.reply_text("\\n".join(lines), disable_web_page_preview=True)
+            await message.reply_text("\n".join(lines), disable_web_page_preview=True)
             return
 
         results = usable_results
@@ -581,7 +581,7 @@ async def show_music_results(message, query, requester_id=None):
         if message.chat.type == ChatType.PRIVATE:
             lines.extend(["", "برای پخش در ویس‌چت یا دریافت فایل، جست‌وجو را داخل گروه انجام بده."])
         await message.reply_text(
-            "\\n".join(lines),
+            "\n".join(lines),
             reply_markup=K(buttons) if buttons else None,
             disable_web_page_preview=True,
         )
