@@ -194,7 +194,7 @@ async def start_next_track(chat_id):
                 if item.get("shareurl"):
                     attribution.append(item["shareurl"])
                 if attribution:
-                    announcement += "\\n" + "\\n".join(attribution)
+                    announcement += "\n" + "\n".join(attribution)
             try:
                 await client.send_message(
                     chat_id,
