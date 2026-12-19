@@ -233,13 +233,13 @@ async def enqueue_item(chat_id, item):
     if queue_full:
         cleanup_item(item)
         await client.send_message(chat_id, "صف پخش پر است؛ بعداً دوباره درخواست بده.")
-        return
+        return False
 
     await client.send_message(
         chat_id,
         f"✅ به صف پخش اضافه شد: {item.get('title') or 'آهنگ'} (جایگاه {position})",
     )
-    await start_next_track(chat_id)
+    return await start_next_track(chat_id)
 
 
 async def enqueue_jamendo(chat_id, track_id):
@@ -489,20 +489,23 @@ async def play_private_marked_audio(_, message):
         downloaded = await message.download(file_name=str(target))
         if not downloaded:
             raise RuntimeError("Telegram did not return a downloaded file path.")
-        await enqueue_item(chat_id, {
+        accepted = await enqueue_item(chat_id, {
             "kind": "file",
             "path": str(downloaded),
             "title": audio.title or Path(original_name).stem,
             "artist": audio.performer or "",
         })
-        log.info("Queued private library audio %s for group %s", queue_id, chat_id)
+        result = "ACK" if accepted else "NACK"
+        await client.send_message(BOT_USERNAME, f"#{'NAVA_' + result}:{chat_id}:{queue_id}")
+        log.info("Sent %s for private library audio %s in group %s", result, queue_id, chat_id)
     except Exception:
         target.unlink(missing_ok=True)
         log.exception("Could not enqueue private library audio for group %s", chat_id)
         try:
-            await client.send_message(chat_id, "دریافت فایل صف کتابخانه ناموفق بود؛ مورد در صف ذخیره‌شده باقی مانده است.")
+            await client.send_message(BOT_USERNAME, f"#NAVA_NACK:{chat_id}:{queue_id}")
         except Exception:
-            log.exception("Could not report private audio transfer failure in %s", chat_id)
+            log.exception("Could not send failed-delivery acknowledgement for queue item %s", queue_id)
+
 
 @client.on_message(filters.text & filters.group)
 async def handle_marked_control(_, message):
