@@ -132,7 +132,79 @@ def _new_client():
         raise RadioJavanError("Could not initialise the Radio Javan client.") from exc
 
 
+def _items(value):
+    """Return a safe list from a list-like model field."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    try:
+        return list(value)
+    except TypeError:
+        return []
+
+
+def _candidate_id(candidate):
+    value = _text(_field(candidate, "id"), 40)
+    return value if value.isdigit() else ""
+
+
 def search_tracks(query, limit=5):
+    """Search tracks and, when needed, expand matched artist names to songs.
+
+    Radio Javan's SearchResults separates matching songs from matching
+    artist_names. Searching an artist can return the artist name without
+    including that artist's songs in SearchResults.songs.
+    """
+    query = " ".join(_text(query, 100).split())
+    if not query:
+        return []
+    limit = max(1, min(int(limit), 10))
+    client = _new_client()
+    try:
+        result = client.search(query)
+        candidates = _items(_field(result, "songs"))
+
+        # Some artist-name searches produce no song rows, only artist_names.
+        # Resolve the exact Radio Javan artist model and merge its song IDs.
+        artist_names = _items(_field(result, "artist_names"))
+        if len(candidates) < limit and artist_names:
+            seen_artists = set()
+            for artist_name in artist_names[:5]:
+                name = _text(artist_name, 160)
+                if not name or name.casefold() in seen_artists:
+                    continue
+                seen_artists.add(name.casefold())
+                try:
+                    artist = client.get_artist_by_name(name)
+                except Exception:
+                    # One unavailable artist must not discard other matches.
+                    continue
+                candidates.extend(_items(_field(artist, "songs")))
+
+        tracks = []
+        seen_tracks = set()
+        for candidate in candidates:
+            track_id = _candidate_id(candidate)
+            if not track_id or track_id in seen_tracks:
+                continue
+            seen_tracks.add(track_id)
+            try:
+                song = client.get_song_by_id(int(track_id))
+                item = _normalise_song(song)
+            except Exception:
+                # A stale search hit must not abort the other results.
+                continue
+            if item:
+                tracks.append(item)
+            if len(tracks) >= limit:
+                break
+        return tracks
+    except RadioJavanError:
+        raise
+    except Exception as exc:
+        raise RadioJavanError("Radio Javan search request failed.") from exc
+
     """Search Radio Javan and return full song metadata for the first results."""
     query = " ".join(_text(query, 100).split())
     if not query:
