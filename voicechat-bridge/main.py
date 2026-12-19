@@ -399,7 +399,7 @@ async def show_queue(chat_id):
     else:
         lines.append("صف آنلاین همراه خالی است.")
     lines.append("صف کتابخانهٔ ذخیره‌شده را پیام جداگانهٔ ربات اصلی نمایش می‌دهد.")
-    await client.send_message(chat_id, "\\n".join(lines))
+    await client.send_message(chat_id, "\n".join(lines))
 
 
 async def leave_call_for_manual_transition(chat_id, action):
