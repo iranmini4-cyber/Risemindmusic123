@@ -92,6 +92,22 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(playlist_count, 1)
         self.assertEqual(queue_count, 1)
 
+    def test_companion_group_registry_is_idempotent(self):
+        with main.db() as conn:
+            conn.execute(
+                "INSERT INTO voicechat_companion_groups(chat_id) VALUES(?)",
+                (-100123,),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO voicechat_companion_groups(chat_id) VALUES(?)",
+                (-100123,),
+            )
+            rows = conn.execute(
+                "SELECT chat_id FROM voicechat_companion_groups"
+            ).fetchall()
+
+        self.assertEqual([row["chat_id"] for row in rows], [-100123])
+
     def test_foreign_keys_are_enforced(self):
         with self.assertRaises(Exception):
             with main.db() as conn:
