@@ -48,6 +48,48 @@ class RadioJavanCatalogTests(unittest.TestCase):
         result = radiojavan_catalog.fetch_track("123")
         self.assertEqual(result["stream_url"], "https://host2.mediacon-rj.app/media/hls/test.m3u8?token=abc")
 
+    def test_artist_name_search_expands_to_artist_songs(self):
+        class ArtistLookupClient(FakeRadioJavanClient):
+            def search(self, query):
+                self.queries.append(query)
+                return SimpleNamespace(songs=[], artist_names=["محسن یگانه"])
+
+            def get_artist_by_name(self, name):
+                self.artist_name = name
+                return SimpleNamespace(songs=[SimpleNamespace(id=123)])
+
+        client = ArtistLookupClient()
+        self.module.Client = lambda: client
+        results = radiojavan_catalog.search_tracks("محسن یگانه", limit=5)
+        self.assertEqual(client.queries, ["محسن یگانه"])
+        self.assertEqual(client.artist_name, "محسن یگانه")
+        self.assertEqual([item["id"] for item in results], ["123"])
+
+    def test_artist_lookup_supplements_direct_song_results(self):
+        class MixedSearchClient(FakeRadioJavanClient):
+            def search(self, query):
+                self.queries.append(query)
+                return SimpleNamespace(
+                    songs=[SimpleNamespace(id=123)],
+                    artist_names=["خواننده دوم"],
+                )
+
+            def get_artist_by_name(self, name):
+                self.artist_name = name
+                return SimpleNamespace(songs=[SimpleNamespace(id=124)])
+
+            def get_song_by_id(self, track_id):
+                result = super().get_song_by_id(track_id)
+                result.id = track_id
+                result.name = "آهنگ " + str(track_id)
+                return result
+
+        client = MixedSearchClient()
+        self.module.Client = lambda: client
+        results = radiojavan_catalog.search_tracks("خواننده", limit=5)
+        self.assertEqual(client.artist_name, "خواننده دوم")
+        self.assertEqual([item["id"] for item in results], ["123", "124"])
+
     def test_pydantic_v2_url_objects_are_converted_to_strings(self):
         class URLValue:
             def __init__(self, value):
