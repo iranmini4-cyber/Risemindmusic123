@@ -385,20 +385,21 @@ async def deliver_jamendo_file(chat_id, track_id):
 async def show_queue(chat_id):
     current = current_tracks.get(chat_id)
     queued = list(playback_queues[chat_id])
-    lines = []
+    lines = ["📡 وضعیت پخش زنده:"]
     if current:
         lines.append("🎶 در حال پخش: " + (current.get("title") or "آهنگ"))
     else:
         lines.append("فعلاً چیزی در ویس‌چت پخش نمی‌شود.")
     if queued:
-        lines.append("⏭ صف بعدی:")
+        lines.append("⏭ صف آنلاین همراه:")
         lines.extend(
             f"{index}. {item.get('title') or 'آهنگ'}"
             for index, item in enumerate(queued, start=1)
         )
     else:
-        lines.append("صف بعدی خالی است.")
-    await client.send_message(chat_id, "\n".join(lines))
+        lines.append("صف آنلاین همراه خالی است.")
+    lines.append("صف کتابخانهٔ ذخیره‌شده را پیام جداگانهٔ ربات اصلی نمایش می‌دهد.")
+    await client.send_message(chat_id, "\\n".join(lines))
 
 
 async def leave_call_for_manual_transition(chat_id, action):
