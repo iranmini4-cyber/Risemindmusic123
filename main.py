@@ -372,7 +372,7 @@ async def show_music_results(message, query, requester_id=None):
                 row = [
                     B(
                         "🎧 پخش در ویس‌چت",
-                        callback_data=f"rjplay:{item['id']}:{search_token}:{int(item['playback_available'])}",
+                        callback_data=f"rjplay:{item['id']}:{search_token}:{int(item['playback_available'])}:{int(item.get('download_available', False))}",
                     )
                 ]
                 if (
@@ -519,9 +519,14 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("این دکمه را داخل گروه استفاده کن.")
         parts = d.split(":")
-        if len(parts) != 4 or not parts[1].isdigit() or parts[3] not in {"0", "1"}:
+        if (
+            len(parts) != 5
+            or not parts[1].isdigit()
+            or parts[3] not in {"0", "1"}
+            or parts[4] not in {"0", "1"}
+        ):
             return await q.message.reply_text("درخواست پخش معتبر نیست.")
-        track_id, token, can_play = parts[1], parts[2], parts[3]
+        track_id, token, can_play, can_download = parts[1], parts[2], parts[3], parts[4]
         session = search_sessions.get(token)
         if (
             not session
@@ -532,13 +537,13 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             search_sessions.pop(token, None)
             return await q.message.reply_text("این نتیجه منقضی شده یا متعلق به درخواست‌کننده نیست؛ دوباره جست‌وجو کن.")
         if can_play != "1":
-            return await q.message.reply_text("برای این قطعه لینک صوتی قابل‌پخش در ویس‌چت پیدا نشد.")
+            return await q.message.reply_text("برای این قطعه لینک صوتی قابل‌پخش پیدا نشد.")
         marker = f"#NAVA_PLAY:RADIOJAVAN:{track_id}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
         download_callback = (
             f"rjdown:{track_id}:{token}"
-            if RADIOJAVAN_FILE_DELIVERY_APPROVED else None
+            if can_download == "1" and RADIOJAVAN_FILE_DELIVERY_APPROVED else None
         )
         await q.message.reply_text(
             "🎶 کنترل پخش ویس‌چت",
@@ -565,9 +570,9 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
         await q.message.reply_text("درخواست دانلود و ارسال فایل ثبت شد.")
-        elif d.startswith("jamplay:"):
+    elif d.startswith("jamplay:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-            return await q.message.reply_text("این دکمه را داخل گروه استفاده کن.")
+            return await q.message.reply_text("این دکمه را در گروه استفاده کن.")
         parts = d.split(":")
         if len(parts) != 4 or not parts[1].isdigit() or parts[3] not in {"0", "1"}:
             return await q.message.reply_text("درخواست پخش معتبر نیست.")
@@ -594,7 +599,7 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             "🎶 کنترل پخش ویس‌چت",
             reply_markup=playback_controls_markup(download_callback),
         )
-        elif d.startswith("jamdown:"):
+    elif d.startswith("jamdown:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("ارسال فایل فقط داخل گروه انجام می‌شود.")
         parts = d.split(":")
