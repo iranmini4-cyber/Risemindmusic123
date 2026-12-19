@@ -61,7 +61,18 @@ if not ALLOWED_CHAT_IDS:
 if not JAMENDO_CLIENT_ID:
     log.warning("JAMENDO_CLIENT_ID is missing; online tracks cannot be resolved.")
 
-client = Client("new_bot_voice", api_id=API_ID, api_hash=API_HASH)
+# A cloud host can keep the authorised account in memory from a secret
+# StringSession. Android/local runs keep the existing file-based session.
+STRING_SESSION = os.getenv("STRING_SESSION", "").strip()
+if STRING_SESSION:
+    client = Client(
+        "new_bot_voice",
+        api_id=API_ID,
+        api_hash=API_HASH,
+        session_string=STRING_SESSION,
+    )
+else:
+    client = Client("new_bot_voice", api_id=API_ID, api_hash=API_HASH)
 calls = PyTgCalls(client)
 
 MAX_QUEUE_PER_CHAT = 25
