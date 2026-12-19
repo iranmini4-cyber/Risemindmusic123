@@ -203,7 +203,6 @@ async def start(u: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 "درخواست ثبت حساب دیگری در انتظار تأیید مالک ربات است. بعد از تعیین تکلیف آن دوباره تلاش کن."
             )
             return
-        register(user)
         is_new_request = pending is None
         set_setting("voicechat_companion_pending_id", user.id)
         if is_new_request:
@@ -923,12 +922,17 @@ async def ensure_voicechat_ready(bot, chat_id):
                 chat_id=companion_id,
                 text=f"#NAVA_JOIN:{chat_id}:{invite.invite_link}",
             )
+            joined = False
             for _ in range(30):
                 await asyncio.sleep(2)
                 member = await bot.get_chat_member(chat_id, companion_id)
                 if member.status not in ("left", "kicked", "banned"):
+                    joined = True
                     break
-            else:
+            # Revoke the invite immediately after use so the temporary link
+            # cannot be reused by another account during its expiry window.
+            await bot.revoke_chat_invite_link(chat_id=chat_id, invite_link=invite.invite_link)
+            if not joined:
                 return False, (
                     "دعوت برای حساب پخش‌کننده ارسال شد، اما هنوز وارد گروه نشده است. "
                     "مطمئن شو سرویس همراه Railway روشن است و حساب، ربات را مسدود نکرده است."
