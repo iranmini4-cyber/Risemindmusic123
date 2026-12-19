@@ -68,6 +68,15 @@ def init_db():
         CREATE TABLE IF NOT EXISTS bot_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS voicechat_companion_groups(chat_id INTEGER PRIMARY KEY, granted_at TEXT DEFAULT CURRENT_TIMESTAMP);
         """)
+        group_queue_columns = {
+            row["name"] for row in c.execute("PRAGMA table_info(group_queue)").fetchall()
+        }
+        if "dispatched_at" not in group_queue_columns:
+            c.execute("ALTER TABLE group_queue ADD COLUMN dispatched_at TEXT")
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_group_queue_dispatch "
+            "ON group_queue(chat_id,dispatched_at,position)"
+        )
 
 
 def get_setting(key, default=None):
@@ -145,19 +154,61 @@ def add_track(file_id, file_unique_id, title, artist="", duration=0, added_by=No
         return row["id"]
 
 
+MAX_SAVED_QUEUE_PER_CHAT = 25
+
+
 def enqueue_group_track(chat_id, user_id, track_id):
-    """Atomically append a library track to a group's persistent queue."""
+    """Atomically append a track, enforcing the same 25-item cap as the player."""
     with db() as c:
         cursor = c.execute(
             "INSERT INTO group_queue(chat_id,user_id,track_id,position) "
-            "SELECT ?,?,?,COALESCE(MAX(position),0)+1 FROM group_queue WHERE chat_id=?",
-            (chat_id, user_id, track_id, chat_id),
+            "SELECT ?,?,?,COALESCE(MAX(position),0)+1 FROM group_queue "
+            "WHERE chat_id=? HAVING COUNT(*) < ?",
+            (chat_id, user_id, track_id, chat_id, MAX_SAVED_QUEUE_PER_CHAT),
         )
+        if cursor.rowcount != 1:
+            raise OverflowError("The group queue is full.")
         row = c.execute(
             "SELECT position FROM group_queue WHERE id=?",
             (cursor.lastrowid,),
         ).fetchone()
         return row["position"]
+
+
+def acknowledge_group_queue(chat_id, queue_id, accepted=True):
+    """Delete an acknowledged delivery or make a rejected item eligible for retry."""
+    with db() as c:
+        row = c.execute(
+            "SELECT user_id,track_id,position FROM group_queue "
+            "WHERE id=? AND chat_id=? AND dispatched_at IS NOT NULL",
+            (queue_id, chat_id),
+        ).fetchone()
+        if not row:
+            return False
+
+        if not accepted:
+            return c.execute(
+                "UPDATE group_queue SET dispatched_at=NULL WHERE id=? AND chat_id=?",
+                (queue_id, chat_id),
+            ).rowcount == 1
+
+        deleted = c.execute(
+            "DELETE FROM group_queue WHERE id=? AND chat_id=?",
+            (queue_id, chat_id),
+        ).rowcount
+        if not deleted:
+            return False
+        c.execute(
+            "UPDATE group_queue SET position=position-1 "
+            "WHERE chat_id=? AND position>?",
+            (chat_id, row["position"]),
+        )
+        c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?", (row["track_id"],))
+        c.execute(
+            "INSERT INTO history(user_id,track_id) VALUES(?,?)",
+            (row["user_id"] or 0, row["track_id"]),
+        )
+        return True
 
 
 async def send_saved_queue_summary(message, chat_id):
@@ -547,26 +598,60 @@ async def text_message(u,ctx):
     value=(u.effective_message.text or "").strip()
     uid=u.effective_user.id
 
-    # The MTProto companion requests the next saved group-queue item only
-    # after its own in-memory playback queue becomes empty.
     if u.effective_chat.type == ChatType.PRIVATE:
         companion_raw = get_setting("voicechat_companion_id")
-        next_match = re.fullmatch(r"#NAVA_NEXT:(-?\d+)", value)
-        if companion_raw and int(companion_raw) == uid and next_match:
-            chat_id = int(next_match.group(1))
-            with db() as c:
-                registered = c.execute(
-                    "SELECT 1 FROM voicechat_companion_groups WHERE chat_id=?",
-                    (chat_id,),
-                ).fetchone()
-            if not registered:
-                log.warning("Ignored saved-queue request for unregistered group %s", chat_id)
+        if companion_raw and int(companion_raw) == uid:
+            delivery_match = re.fullmatch(r"#NAVA_(ACK|NACK):(-?\\d+):(\\d+)", value)
+            if delivery_match:
+                action, chat_text, queue_text = delivery_match.groups()
+                chat_id, queue_id = int(chat_text), int(queue_text)
+                with db() as c:
+                    registered = c.execute(
+                        "SELECT 1 FROM voicechat_companion_groups WHERE chat_id=?",
+                        (chat_id,),
+                    ).fetchone()
+                if not registered:
+                    log.warning("Ignored companion delivery response for unregistered group %s", chat_id)
+                    return
+                accepted = action == "ACK"
+                updated = acknowledge_group_queue(chat_id, queue_id, accepted=accepted)
+                if accepted:
+                    log.info("Companion acknowledged queued track %s for group %s", queue_id, chat_id)
+                elif updated:
+                    log.warning("Companion rejected queued track %s for group %s; it remains queued", queue_id, chat_id)
+                    try:
+                        await ctx.bot.send_message(
+                            chat_id,
+                            "انتقال آهنگ به پخش‌کننده ناموفق شد؛ آهنگ در صف ذخیره‌شده باقی ماند و دوباره تلاش می‌شود.",
+                        )
+                    except Exception:
+                        log.exception("Could not report companion delivery failure for %s", chat_id)
                 return
-            try:
-                await dispatch_saved_queue_track(ctx.bot, chat_id)
-            except Exception:
-                log.exception("Could not dispatch saved group queue for %s", chat_id)
-            return
+
+            next_match = re.fullmatch(r"#NAVA_NEXT:(-?\\d+)", value)
+            if next_match:
+                chat_id = int(next_match.group(1))
+                with db() as c:
+                    registered = c.execute(
+                        "SELECT 1 FROM voicechat_companion_groups WHERE chat_id=?",
+                        (chat_id,),
+                    ).fetchone()
+                if not registered:
+                    log.warning("Ignored saved-queue request for unregistered group %s", chat_id)
+                    return
+                try:
+                    sent = await dispatch_saved_queue_track(ctx.bot, chat_id)
+                    if not sent:
+                        with db() as c:
+                            pending = c.execute(
+                                "SELECT COUNT(*) AS n FROM group_queue WHERE chat_id=?",
+                                (chat_id,),
+                            ).fetchone()["n"]
+                        if pending:
+                            log.info("Group %s has a library item awaiting delivery acknowledgement", chat_id)
+                except Exception:
+                    log.exception("Could not dispatch saved group queue for %s", chat_id)
+                return
 
     if ctx.user_data.pop("new_playlist",False):
         if len(value)>40:
@@ -856,7 +941,10 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             return await q.message.reply_text("افزودن به صف فقط داخل گروه امکان‌پذیر است.")
         tid=int(d.split(":")[1])
         chat_id = q.message.chat.id
-        pos = enqueue_group_track(chat_id, uid, tid)
+        try:
+            pos = enqueue_group_track(chat_id, uid, tid)
+        except OverflowError:
+            return await q.message.reply_text("صف گروه پر است؛ ابتدا چند آهنگ پخش یا از صف حذف کن.")
         with db() as c:
             companion_ready = c.execute(
                 "SELECT 1 FROM voicechat_companion_groups WHERE chat_id=?",
@@ -874,11 +962,14 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
                 sent = False
             if sent:
                 return await q.message.reply_text(
-                    f"✅ به صف زنده فرستاده شد؛ جایگاه ذخیره‌شده: {pos}."
+                    f"✅ آهنگ برای پخش به حساب همراه ارسال شد؛ جایگاه صف: {pos}."
                 )
+            return await q.message.reply_text(
+                f"✅ به صف ذخیره‌شده اضافه شد؛ جایگاه {pos}. مورد پس از تأیید انتقال آهنگ قبلی خودکار ارسال می‌شود."
+            )
         await q.message.reply_text(
             f"✅ به صف گروه اضافه شد؛ جایگاه {pos}. "
-            "پس از راه‌اندازی پخش‌کننده، /next را یک‌بار اجرا کن؛ ادامه صف خودکار است."
+            "پس از آماده‌شدن پخش‌کننده، /next را یک‌بار اجرا کن؛ ادامه صف خودکار است."
         )
     elif d.startswith("vctrl:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
@@ -1181,55 +1272,54 @@ saved_queue_locks = {}
 
 
 async def dispatch_saved_queue_track(bot, chat_id):
-    """Send one saved library track to the companion without losing it on send failure."""
+    """Privately deliver one persisted queue item and keep it until companion ACK."""
     lock = saved_queue_locks.setdefault(chat_id, asyncio.Lock())
     async with lock:
-        with db() as c:
-            row = c.execute(
-                "SELECT q.id AS queue_id,q.user_id AS queued_by,q.position AS queue_position,t.* "
-                "FROM group_queue q JOIN tracks t ON t.id=q.track_id "
-                "WHERE q.chat_id=? ORDER BY q.position,q.id LIMIT 1",
-                (chat_id,),
-            ).fetchone()
-        if not row:
-            return False
-
         companion_raw = get_setting("voicechat_companion_id")
         if not companion_raw:
             return False
         companion_id = int(companion_raw)
-        marker = f"#NAVA_PLAY:{chat_id}:{row['queue_id']}"
-        caption = marker + "\n🎵 " + row["title"]
-        entities = [MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))]
-        # Send the audio privately to the already-paired player account. This
-        # keeps transport files out of the public group while retaining the
-        # target group and queue item in the hidden caption marker.
-        # Keep the row until Telegram confirms the private delivery succeeded.
-        await bot.send_audio(
-            chat_id=companion_id,
-            audio=row["file_id"],
-            title=row["title"],
-            performer=row["artist"] or None,
-            caption=caption,
-            caption_entities=entities,
-        )
 
         with db() as c:
-            deleted = c.execute(
-                "DELETE FROM group_queue WHERE id=? AND chat_id=?",
+            in_flight = c.execute(
+                "SELECT 1 FROM group_queue WHERE chat_id=? AND dispatched_at IS NOT NULL LIMIT 1",
+                (chat_id,),
+            ).fetchone()
+            if in_flight:
+                return False
+            row = c.execute(
+                "SELECT q.id AS queue_id,q.position,t.* "
+                "FROM group_queue q JOIN tracks t ON t.id=q.track_id "
+                "WHERE q.chat_id=? AND q.dispatched_at IS NULL "
+                "ORDER BY q.position,q.id LIMIT 1",
+                (chat_id,),
+            ).fetchone()
+            if not row:
+                return False
+            claimed = c.execute(
+                "UPDATE group_queue SET dispatched_at=CURRENT_TIMESTAMP "
+                "WHERE id=? AND chat_id=? AND dispatched_at IS NULL",
                 (row["queue_id"], chat_id),
             ).rowcount
-            if deleted:
-                c.execute(
-                    "UPDATE group_queue SET position=position-1 WHERE chat_id=? AND position>?",
-                    (chat_id, row["queue_position"]),
-                )
-                c.execute("UPDATE tracks SET plays=plays+1 WHERE id=?", (row["id"],))
-                c.execute(
-                    "INSERT INTO history(user_id,track_id) VALUES(?,?)",
-                    (row["queued_by"] or 0, row["id"]),
-                )
-        return bool(deleted)
+            if not claimed:
+                return False
+
+        marker = f"#NAVA_PLAY:{chat_id}:{row['queue_id']}"
+        caption = marker + "\\n🎵 " + row["title"]
+        entities = [MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))]
+        try:
+            await bot.send_audio(
+                chat_id=companion_id,
+                audio=row["file_id"],
+                title=row["title"],
+                performer=row["artist"] or None,
+                caption=caption,
+                caption_entities=entities,
+            )
+        except Exception:
+            acknowledge_group_queue(chat_id, row["queue_id"], accepted=False)
+            raise
+        return True
 
 
 async def next_cmd(u,ctx):
