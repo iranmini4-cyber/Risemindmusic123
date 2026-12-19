@@ -133,7 +133,7 @@ async def ensure_voice_chat_exists(chat_id):
 async def start_next_track(chat_id):
     async with queue_locks[chat_id]:
         if current_tracks.get(chat_id):
-            return
+            return True
         queue = playback_queues[chat_id]
         while queue:
             item = queue.popleft()
@@ -150,7 +150,7 @@ async def start_next_track(chat_id):
                     })
                     source = fresh["audio"]
                 elif item.get("kind") == "radiojavan":
-                    # Resolve a fresh official-hosted HLS URL just before streaming.
+                    # Resolve a fresh hosted HLS URL just before streaming.
                     fresh = await asyncio.to_thread(fetch_radiojavan_track, item["track_id"])
                     item.update({
                         "title": fresh["title"],
@@ -194,7 +194,7 @@ async def start_next_track(chat_id):
                 if item.get("shareurl"):
                     attribution.append(item["shareurl"])
                 if attribution:
-                    announcement += "\n" + "\n".join(attribution)
+                    announcement += "\\n" + "\\n".join(attribution)
             try:
                 await client.send_message(
                     chat_id,
@@ -204,8 +204,20 @@ async def start_next_track(chat_id):
             except Exception:
                 log.exception("Playback started but its group announcement failed")
             log.info("Started %s in voice chat %s", title, chat_id)
-            return
+            return True
         current_tracks.pop(chat_id, None)
+        return False
+
+
+async def request_saved_queue_next(chat_id):
+    """Ask the Bot API bot for the next persisted library item in this group."""
+    if not allowed_chat(chat_id):
+        return
+    try:
+        await client.send_message(BOT_USERNAME, f"#NAVA_NEXT:{chat_id}")
+        log.info("Requested next saved queue item for group %s", chat_id)
+    except Exception:
+        log.exception("Could not request the saved queue from Nava Music for %s", chat_id)
 
 
 async def enqueue_item(chat_id, item):
@@ -407,7 +419,9 @@ async def skip_current(chat_id):
         cleanup_item(current)
         if current:
             await leave_call_for_manual_transition(chat_id, "skipping")
-    await start_next_track(chat_id)
+    started = await start_next_track(chat_id)
+    if not started:
+        await request_saved_queue_next(chat_id)
 
 
 async def stop_playback(chat_id):
@@ -573,7 +587,9 @@ async def on_stream_end(_, update):
         current = current_tracks.pop(chat_id, None)
         cleanup_item(current)
     log.info("Voice-chat stream ended in %s", chat_id)
-    await start_next_track(chat_id)
+    started = await start_next_track(chat_id)
+    if not started:
+        await request_saved_queue_next(chat_id)
 
 
 async def register_companion_account():
