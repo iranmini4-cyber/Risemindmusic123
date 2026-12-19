@@ -209,6 +209,39 @@ async def start_next_track(chat_id):
         return False
 
 
+pending_queue_ack_tasks = set()
+
+
+async def send_queue_ack_with_retry(chat_id, queue_id, accepted):
+    """Retry delivery acknowledgements; accepted media must not be deleted on ACK loss."""
+    marker = "ACK" if accepted else "NACK"
+    delay = 2
+    while True:
+        try:
+            await client.send_message(
+                BOT_USERNAME,
+                f"#NAVA_{marker}:{chat_id}:{queue_id}",
+            )
+            log.info("Sent %s for saved queue item %s in group %s", marker, queue_id, chat_id)
+            return
+        except Exception:
+            log.exception(
+                "Could not send %s for saved queue item %s in group %s; retrying",
+                marker,
+                queue_id,
+                chat_id,
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+
+
+def schedule_queue_ack(chat_id, queue_id, accepted):
+    """Send an ACK/NACK independently so a temporary network loss does not discard media."""
+    task = asyncio.create_task(send_queue_ack_with_retry(chat_id, queue_id, accepted))
+    pending_queue_ack_tasks.add(task)
+    task.add_done_callback(pending_queue_ack_tasks.discard)
+
+
 async def request_saved_queue_next(chat_id):
     """Ask the Bot API bot for the next persisted library item in this group."""
     if not allowed_chat(chat_id):
@@ -232,13 +265,21 @@ async def enqueue_item(chat_id, item):
 
     if queue_full:
         cleanup_item(item)
-        await client.send_message(chat_id, "صف پخش پر است؛ بعداً دوباره درخواست بده.")
+        try:
+            await client.send_message(chat_id, "صف پخش پر است؛ بعداً دوباره درخواست بده.")
+        except Exception:
+            log.exception("Could not report a full playback queue in %s", chat_id)
         return False
 
-    await client.send_message(
-        chat_id,
-        f"✅ به صف پخش اضافه شد: {item.get('title') or 'آهنگ'} (جایگاه {position})",
-    )
+    # A user-facing confirmation must never invalidate a file that has already
+    # been accepted into the playback queue.
+    try:
+        await client.send_message(
+            chat_id,
+            f"✅ به صف پخش اضافه شد: {item.get('title') or 'آهنگ'} (جایگاه {position})",
+        )
+    except Exception:
+        log.exception("Could not announce queued music in %s", chat_id)
     return await start_next_track(chat_id)
 
 
@@ -471,7 +512,7 @@ async def play_private_marked_audio(_, message):
     if not trusted_bot_message(message):
         return
     caption = message.caption or ""
-    match = re.search(r"#NAVA_PLAY:(-?\d+):(\d+)", caption)
+    match = re.search(r"#NAVA_PLAY:(-?\\d+):(\\d+)", caption)
     if not match:
         return
 
@@ -495,16 +536,17 @@ async def play_private_marked_audio(_, message):
             "title": audio.title or Path(original_name).stem,
             "artist": audio.performer or "",
         })
-        result = "ACK" if accepted else "NACK"
-        await client.send_message(BOT_USERNAME, f"#{'NAVA_' + result}:{chat_id}:{queue_id}")
-        log.info("Sent %s for private library audio %s in group %s", result, queue_id, chat_id)
+        schedule_queue_ack(chat_id, queue_id, accepted)
+        log.info(
+            "Queued private library audio %s for group %s (accepted=%s)",
+            queue_id,
+            chat_id,
+            accepted,
+        )
     except Exception:
         target.unlink(missing_ok=True)
         log.exception("Could not enqueue private library audio for group %s", chat_id)
-        try:
-            await client.send_message(BOT_USERNAME, f"#NAVA_NACK:{chat_id}:{queue_id}")
-        except Exception:
-            log.exception("Could not send failed-delivery acknowledgement for queue item %s", queue_id)
+        schedule_queue_ack(chat_id, queue_id, False)
 
 
 @client.on_message(filters.text & filters.group)
