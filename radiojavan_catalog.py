@@ -100,6 +100,15 @@ def _normalise_song(song):
         if stream_url:
             break
 
+    # Radio Javan models expose a direct HQ/LQ audio URL as well as (sometimes)
+    # an HLS playlist. A direct, trusted audio URL is also usable by FFmpeg/PyTgCalls.
+    download_url = _safe_https_url(
+        _field(song, "hq_link", "lq_link", "mp3_link", "download_link"),
+        _STREAM_DOMAINS,
+    )
+    if not stream_url:
+        stream_url = download_url
+
     thumbnail = _safe_https_url(
         _field(song, "thumbnail", "photo_player", "photo"),
         _IMAGE_DOMAINS,
@@ -114,8 +123,10 @@ def _normalise_song(song):
         "duration": duration,
         "shareurl": share_url,
         "stream_url": stream_url,
+        "download_url": download_url,
         "thumbnail": thumbnail,
         "playback_available": bool(stream_url),
+        "download_available": bool(download_url),
     }
 
 
@@ -220,5 +231,23 @@ def fetch_track(track_id):
     if not item or item["id"] != track_id:
         raise RadioJavanError("Radio Javan returned invalid track metadata.")
     if not item["stream_url"]:
-        raise RadioJavanError("This Radio Javan track has no supported HLS stream URL.")
+        raise RadioJavanError("This Radio Javan track has no supported audio stream URL.")
+    return item
+
+
+def fetch_download_track(track_id):
+    """Resolve a song only when a trusted direct audio file URL is available."""
+    track_id = _text(track_id, 40)
+    if not track_id.isdigit():
+        raise RadioJavanError("Invalid Radio Javan track ID.")
+    client = _new_client()
+    try:
+        song = client.get_song_by_id(int(track_id))
+    except Exception as exc:
+        raise RadioJavanError("Radio Javan could not resolve this track.") from exc
+    item = _normalise_song(song)
+    if not item or item["id"] != track_id:
+        raise RadioJavanError("Radio Javan returned invalid track metadata.")
+    if not item["download_url"]:
+        raise RadioJavanError("This Radio Javan track has no trusted direct audio file URL.")
     return item
