@@ -114,6 +114,14 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual([row["position"] for row in saved], list(range(1, 13)))
 
 
+
+    def test_group_queue_enforces_25_track_limit(self):
+        track_id = main.add_track("file-limit", "queue-limit", "Limit track")
+        for index in range(25):
+            main.enqueue_group_track(-100123, 1000 + index, track_id)
+        with self.assertRaises(OverflowError):
+            main.enqueue_group_track(-100123, 2000, track_id)
+
     def test_companion_group_registry_is_idempotent(self):
         with main.db() as conn:
             conn.execute(
@@ -139,9 +147,10 @@ class DatabaseTests(unittest.TestCase):
                 )
 
 
-    def test_saved_group_queue_dispatches_next_track_and_compacts_positions(self):
+    def test_saved_group_queue_waits_for_companion_ack_before_removing_track(self):
         first_id = main.add_track("file-1", "queue-1", "First", "Artist", 100)
         second_id = main.add_track("file-2", "queue-2", "Second", "Artist", 120)
+        main.set_setting("voicechat_companion_id", 999)
         with main.db() as conn:
             conn.execute(
                 "INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",
@@ -164,27 +173,78 @@ class DatabaseTests(unittest.TestCase):
 
         self.assertTrue(sent)
         self.assertEqual(len(bot.sent), 1)
+        self.assertEqual(bot.sent[0]["chat_id"], 999)
         self.assertEqual(bot.sent[0]["audio"], "file-1")
-        self.assertTrue(bot.sent[0]["caption"].startswith("#NAVA_PLAY:"))
+        self.assertTrue(bot.sent[0]["caption"].startswith("#NAVA_PLAY:-100123:"))
         with main.db() as conn:
-            remaining = conn.execute(
-                "SELECT track_id,position FROM group_queue WHERE chat_id=? ORDER BY position",
+            pending = conn.execute(
+                "SELECT id,track_id,position,dispatched_at FROM group_queue "
+                "WHERE chat_id=? ORDER BY position",
                 (-100123,),
             ).fetchall()
-            plays = conn.execute(
-                "SELECT plays FROM tracks WHERE id=?",
-                (first_id,),
-            ).fetchone()["plays"]
-            history = conn.execute(
-                "SELECT user_id,track_id FROM history ORDER BY id DESC LIMIT 1"
-            ).fetchone()
+        self.assertEqual(len(pending), 2)
+        self.assertIsNotNone(pending[0]["dispatched_at"])
+        self.assertIsNone(pending[1]["dispatched_at"])
 
-        self.assertEqual([(row["track_id"], row["position"]) for row in remaining], [(second_id, 1)])
-        self.assertEqual(plays, 1)
-        self.assertEqual((history["user_id"], history["track_id"]), (501, first_id))
+        # A second item must wait until the first is accepted by the companion.
+        self.assertFalse(asyncio.run(main.dispatch_saved_queue_track(bot, -100123)))
+        self.assertTrue(main.acknowledge_group_queue(-100123, pending[0]["id"], accepted=True))
+        self.assertTrue(asyncio.run(main.dispatch_saved_queue_track(bot, -100123)))
+        self.assertEqual(len(bot.sent), 2)
+
+        second_queue_id = int(bot.sent[1]["caption"].split(":")[2])
+        self.assertTrue(main.acknowledge_group_queue(-100123, second_queue_id, accepted=True))
+        with main.db() as conn:
+            remaining = conn.execute(
+                "SELECT COUNT(*) AS n FROM group_queue WHERE chat_id=?",
+                (-100123,),
+            ).fetchone()["n"]
+            plays = conn.execute(
+                "SELECT plays FROM tracks WHERE id IN (?,?) ORDER BY id",
+                (first_id, second_id),
+            ).fetchall()
+            history = conn.execute(
+                "SELECT user_id,track_id FROM history ORDER BY id"
+            ).fetchall()
+
+        self.assertEqual(remaining, 0)
+        self.assertEqual([row["plays"] for row in plays], [1, 1])
+        self.assertEqual(
+            [(row["user_id"], row["track_id"]) for row in history],
+            [(501, first_id), (502, second_id)],
+        )
+
+    def test_saved_group_queue_nack_makes_item_retryable(self):
+        track_id = main.add_track("file-1", "queue-nack", "Retry me")
+        main.set_setting("voicechat_companion_id", 999)
+        with main.db() as conn:
+            conn.execute(
+                "INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",
+                (-100123, 501, track_id, 1),
+            )
+
+        class FakeBot:
+            async def send_audio(self, **kwargs):
+                return {"message_id": 1}
+
+        self.assertTrue(asyncio.run(main.dispatch_saved_queue_track(FakeBot(), -100123)))
+        with main.db() as conn:
+            queue_id = conn.execute(
+                "SELECT id FROM group_queue WHERE chat_id=?",
+                (-100123,),
+            ).fetchone()["id"]
+
+        self.assertTrue(main.acknowledge_group_queue(-100123, queue_id, accepted=False))
+        with main.db() as conn:
+            row = conn.execute(
+                "SELECT dispatched_at FROM group_queue WHERE id=?",
+                (queue_id,),
+            ).fetchone()
+        self.assertIsNone(row["dispatched_at"])
 
     def test_saved_group_queue_keeps_item_when_telegram_send_fails(self):
         track_id = main.add_track("file-1", "queue-fail", "Keep me")
+        main.set_setting("voicechat_companion_id", 999)
         with main.db() as conn:
             conn.execute(
                 "INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",
@@ -199,16 +259,16 @@ class DatabaseTests(unittest.TestCase):
             asyncio.run(main.dispatch_saved_queue_track(FailingBot(), -100123))
 
         with main.db() as conn:
-            queued = conn.execute(
-                "SELECT COUNT(*) AS n FROM group_queue WHERE chat_id=? AND track_id=?",
+            row = conn.execute(
+                "SELECT dispatched_at FROM group_queue WHERE chat_id=? AND track_id=?",
                 (-100123, track_id),
-            ).fetchone()["n"]
+            ).fetchone()
             plays = conn.execute(
                 "SELECT plays FROM tracks WHERE id=?",
                 (track_id,),
             ).fetchone()["plays"]
 
-        self.assertEqual(queued, 1)
+        self.assertIsNone(row["dispatched_at"])
         self.assertEqual(plays, 0)
 
     def test_saved_group_queue_dispatch_returns_false_when_empty(self):
