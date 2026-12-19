@@ -205,39 +205,6 @@ def search_tracks(query, limit=5):
     except Exception as exc:
         raise RadioJavanError("Radio Javan search request failed.") from exc
 
-    """Search Radio Javan and return full song metadata for the first results."""
-    query = " ".join(_text(query, 100).split())
-    if not query:
-        return []
-    limit = max(1, min(int(limit), 10))
-    client = _new_client()
-    try:
-        result = client.search(query)
-        candidates = getattr(result, "songs", None) or []
-        tracks = []
-        seen = set()
-        for candidate in candidates:
-            raw_id = _field(candidate, "id")
-            track_id = _text(raw_id, 40)
-            if not track_id.isdigit() or track_id in seen:
-                continue
-            seen.add(track_id)
-            try:
-                song = client.get_song_by_id(int(track_id))
-                item = _normalise_song(song)
-            except Exception:
-                # A stale search hit must not abort the other results.
-                continue
-            if item:
-                tracks.append(item)
-            if len(tracks) >= limit:
-                break
-        return tracks
-    except RadioJavanError:
-        raise
-    except Exception as exc:
-        raise RadioJavanError("Radio Javan search request failed.") from exc
-
 
 def fetch_track(track_id):
     """Resolve a song again immediately before streaming it."""
