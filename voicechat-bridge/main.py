@@ -92,6 +92,14 @@ def trusted_bot_message(message):
     return (sender.username or "").lower() == BOT_USERNAME
 
 
+def parse_private_queue_marker(caption):
+    """Return (chat_id, queue_id) for a valid private library audio marker."""
+    match = re.search(r"#NAVA_PLAY:(-?\d+):(\d+)", caption or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
 def allowed_chat(chat_id):
     # An empty list means groups are activated dynamically by the trusted Bot API bot.
     return not ALLOWED_CHAT_IDS or chat_id in ALLOWED_CHAT_IDS
@@ -511,13 +519,11 @@ async def play_private_marked_audio(_, message):
     """Receive library queue audio privately from the trusted Bot API bot."""
     if not trusted_bot_message(message):
         return
-    caption = message.caption or ""
-    match = re.search(r"#NAVA_PLAY:(-?\d+):(\d+)", caption)
-    if not match:
+    parsed_marker = parse_private_queue_marker(message.caption or "")
+    if parsed_marker is None:
         return
+    chat_id, queue_id = parsed_marker
 
-    chat_id = int(match.group(1))
-    queue_id = int(match.group(2))
     if not allowed_chat(chat_id):
         log.warning("Ignored private queue audio for non-allowlisted group %s", chat_id)
         return
