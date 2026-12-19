@@ -30,8 +30,25 @@ def _field(item, *names):
     return None
 
 
+def _url_text(value):
+    """Convert strings and Pydantic v2 URL objects to plain text safely."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()[:2048]
+    try:
+        rendered = str(value).strip()
+    except Exception:
+        return ""
+    # Structured values are not URLs; they will also fail host validation,
+    # but avoid turning dict/list metadata into accidental display strings.
+    if not rendered or rendered.startswith(("{", "[", "<")):
+        return ""
+    return rendered[:2048]
+
+
 def _safe_https_url(value, allowed_domains):
-    value = _text(value, 2048)
+    value = _url_text(value)
     if not value:
         return ""
     try:

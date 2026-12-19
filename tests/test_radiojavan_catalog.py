@@ -48,6 +48,27 @@ class RadioJavanCatalogTests(unittest.TestCase):
         result = radiojavan_catalog.fetch_track("123")
         self.assertEqual(result["stream_url"], "https://host2.mediacon-rj.app/media/hls/test.m3u8?token=abc")
 
+    def test_pydantic_v2_url_objects_are_converted_to_strings(self):
+        class URLValue:
+            def __init__(self, value):
+                self.value = value
+
+            def __str__(self):
+                return self.value
+
+        song = SimpleNamespace(
+            id=123,
+            name="Track",
+            artist="Artist",
+            share_link=URLValue("https://play.radiojavan.com/song/test-track"),
+            hls_link=URLValue("https://host2.mediacon-rj.app/media/hls/test.m3u8"),
+        )
+        result = radiojavan_catalog._normalise_song(song)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["shareurl"], "https://play.radiojavan.com/song/test-track")
+        self.assertEqual(result["stream_url"], "https://host2.mediacon-rj.app/media/hls/test.m3u8")
+        self.assertTrue(result["playback_available"])
+
     def test_rejects_non_https_or_untrusted_stream_urls(self):
         song = SimpleNamespace(
             id=123,
