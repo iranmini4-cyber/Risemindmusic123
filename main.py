@@ -910,29 +910,53 @@ async def ensure_voicechat_ready(bot, chat_id):
             )
 
         member = await bot.get_chat_member(chat_id, companion_id)
-        if member.status in ("left", "kicked", "banned"):
+        if member.status in ("kicked", "banned"):
+            return False, (
+                "حساب پخش‌کننده در این گروه مسدود شده است. ابتدا آن را از فهرست کاربران مسدودشده خارج کن "
+                "و دوباره پخش را بزن."
+            )
+        if member.status == "left":
             invite = await bot.create_chat_invite_link(
                 chat_id=chat_id,
                 name="Nava Music player",
                 expire_date=datetime.now(timezone.utc) + timedelta(minutes=10),
                 member_limit=1,
             )
-            # The account has already opened this bot in private during its
-            # one-time registration, so Bot API can deliver the invite directly.
-            await bot.send_message(
-                chat_id=companion_id,
-                text=f"#NAVA_JOIN:{chat_id}:{invite.invite_link}",
-            )
             joined = False
-            for _ in range(30):
-                await asyncio.sleep(2)
-                member = await bot.get_chat_member(chat_id, companion_id)
-                if member.status not in ("left", "kicked", "banned"):
-                    joined = True
-                    break
-            # Revoke the invite immediately after use so the temporary link
-            # cannot be reused by another account during its expiry window.
-            await bot.revoke_chat_invite_link(chat_id=chat_id, invite_link=invite.invite_link)
+            try:
+                # The account has already opened this bot in private during its
+                # one-time registration, so Bot API can deliver the invite directly.
+                await bot.send_message(
+                    chat_id=companion_id,
+                    text=f"#NAVA_JOIN:{chat_id}:{invite.invite_link}",
+                )
+                for _ in range(30):
+                    await asyncio.sleep(2)
+                    member = await bot.get_chat_member(chat_id, companion_id)
+                    if member.status not in ("left", "kicked", "banned"):
+                        joined = True
+                        break
+            except Exception:
+                log.exception(
+                    "Could not invite or verify companion account in group %s",
+                    chat_id,
+                )
+                return False, (
+                    "ربات نتوانست حساب پخش‌کننده را وارد گروه کند. روشن بودن سرویس همراه و "
+                    "مجوز دعوت کاربران را بررسی کن."
+                )
+            finally:
+                # Always revoke the temporary invite, including send/join failures.
+                try:
+                    await bot.revoke_chat_invite_link(
+                        chat_id=chat_id,
+                        invite_link=invite.invite_link,
+                    )
+                except Exception:
+                    log.exception(
+                        "Could not revoke one-time companion invite in group %s",
+                        chat_id,
+                    )
             if not joined:
                 return False, (
                     "دعوت برای حساب پخش‌کننده ارسال شد، اما هنوز وارد گروه نشده است. "
