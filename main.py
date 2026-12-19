@@ -28,6 +28,9 @@ SEARCH_COOLDOWN_SECONDS = 2.0
 SEARCH_SESSION_TTL = 600
 search_sessions = {}
 search_cooldowns = {}
+RADIOJAVAN_FILE_DELIVERY_APPROVED = os.getenv(
+    "RADIOJAVAN_FILE_DELIVERY_APPROVED", "0"
+).strip().lower() in {"1", "true", "yes", "on"}
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("newbot")
 
@@ -129,6 +132,29 @@ def menu():
               [B("❤️ علاقه‌مندی‌ها",callback_data="favs"),B("📂 پلی‌لیست‌ها",callback_data="pls")],
               [B("🕘 تاریخچه",callback_data="history"),B("📊 آمار",callback_data="stats")],
               [B("👥 دعوت دوستان",callback_data="invite"),B("ℹ️ راهنما",callback_data="help")]])
+
+
+def playback_controls_markup(download_callback=None):
+    """Native transparent Telegram inline buttons; each button invokes a live bridge control."""
+    rows = [
+        [B("⏸ مکث", callback_data="vctrl:pause"),
+         B("▶️ ادامه", callback_data="vctrl:resume")],
+        [B("🔉 صدا −", callback_data="vctrl:volume_down"),
+         B("🔊 صدا +", callback_data="vctrl:volume_up"),
+         B("🔇 قطع/وصل", callback_data="vctrl:mute")],
+        [B("⏭ بعدی", callback_data="vctrl:skip"),
+         B("📃 صف پخش", callback_data="vctrl:queue")],
+        [B("⏹ توقف", callback_data="vctrl:stop")],
+    ]
+    if download_callback:
+        rows.append([B("📥 دانلود و ارسال فایل", callback_data=download_callback)])
+    return K(rows)
+
+
+async def send_bridge_marker(bot, chat_id, command):
+    marker = f"#NAVA_CTRL:{command}"
+    entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
+    await bot.send_message(chat_id=chat_id, text=marker, entities=[entity])
 
 
 def track_menu(tid, chat_type):
@@ -277,9 +303,11 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None, enfo
             f"منبع: {item['shareurl']}"
         )
         if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-            row = [B("▶️ پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}")]
+            row = [
+                B("🎧 پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}:{search_token}:{int(item['audiodownload_allowed'])}")
+            ]
             if file_delivery_enabled and item["audiodownload_allowed"] and search_token:
-                row.append(B("📥 ارسال فایل", callback_data=f"jamdown:{item['id']}:{search_token}"))
+                row.append(B("📥 دانلود و ارسال", callback_data=f"jamdown:{item['id']}:{search_token}"))
         else:
             row = [B("🔗 مشاهده آهنگ در Jamendo", url=item["shareurl"])]
         buttons.append(row)
@@ -329,29 +357,41 @@ async def show_music_results(message, query, requester_id=None):
         return
 
     if results:
-        lines = [f"نتایج رادیوجوان برای «{query}» :", ""]
+        search_token = (
+            create_search_session(query, message.chat.id, requester_id, now)
+            if requester_id is not None else ""
+        )
+        lines = [f"🎵 نتایج جست‌وجو برای «{query}»:", ""]
         buttons = []
         for index, item in enumerate(results, start=1):
             mins, secs = divmod(max(0, item["duration"]), 60)
-            playback_text = "" if item["playback_available"] else " — پخش زنده برای این قطعه در دسترس نیست"
             lines.append(
-                f"{index}. {item['title']} — {item['artist']} ({mins}:{secs:02d}){playback_text}\n"
-                f"منبع: {item['shareurl']}"
+                f"{index}. {item['title']} — {item['artist']} ({mins}:{secs:02d})"
             )
             if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-                row = []
-                if item["playback_available"]:
-                    row.append(B("▶️ پخش در ویس‌چت", callback_data=f"rjplay:{item['id']}"))
-                row.append(B("🔗 مشاهده در رادیوجوان", url=item["shareurl"]))
+                row = [
+                    B(
+                        "🎧 پخش در ویس‌چت",
+                        callback_data=f"rjplay:{item['id']}:{search_token}:{int(item['playback_available'])}",
+                    )
+                ]
+                if (
+                    RADIOJAVAN_FILE_DELIVERY_APPROVED
+                    and item.get("download_available")
+                    and search_token
+                ):
+                    row.append(
+                        B("📥 دانلود و ارسال", callback_data=f"rjdown:{item['id']}:{search_token}")
+                    )
                 buttons.append(row)
-            else:
-                buttons.append([B("🔗 مشاهده در رادیوجوان", url=item["shareurl"])])
-        lines.extend(["", "منبع اصلی موسیقی ایرانی: Radio Javan"])
-        await message.reply_text(
-            "\n\n".join(lines),
-            reply_markup=K(buttons),
-            disable_web_page_preview=True,
-        )
+        if message.chat.type in (ChatType.PRIVATE, ChatType.GROUP, ChatType.SUPERGROUP):
+            if message.chat.type == ChatType.PRIVATE:
+                lines.extend(["", "برای پخش در ویس‌چت یا دریافت فایل، جست‌وجو را داخل گروه انجام بده."])
+            await message.reply_text(
+                "\n".join(lines),
+                reply_markup=K(buttons) if buttons else None,
+                disable_web_page_preview=True,
+            )
         return
 
     if os.getenv("JAMENDO_CLIENT_ID", "").strip():
@@ -477,23 +517,84 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         )
     elif d.startswith("rjplay:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-            return await q.message.reply_text("این دکمه را در گروهی که ربات عضو آن است استفاده کن.")
-        track_id = d.split(":", 1)[1]
-        if not track_id.isdigit():
-            return await q.message.reply_text("شناسه آهنگ رادیوجوان معتبر نیست.")
+            return await q.message.reply_text("این دکمه را داخل گروه استفاده کن.")
+        parts = d.split(":")
+        if len(parts) != 4 or not parts[1].isdigit() or parts[3] not in {"0", "1"}:
+            return await q.message.reply_text("درخواست پخش معتبر نیست.")
+        track_id, token, can_play = parts[1], parts[2], parts[3]
+        session = search_sessions.get(token)
+        if (
+            not session
+            or time.monotonic() - session["created_at"] > SEARCH_SESSION_TTL
+            or session["chat_id"] != q.message.chat.id
+            or session["user_id"] != uid
+        ):
+            search_sessions.pop(token, None)
+            return await q.message.reply_text("این نتیجه منقضی شده یا متعلق به درخواست‌کننده نیست؛ دوباره جست‌وجو کن.")
+        if can_play != "1":
+            return await q.message.reply_text("برای این قطعه لینک صوتی قابل‌پخش در ویس‌چت پیدا نشد.")
         marker = f"#NAVA_PLAY:RADIOJAVAN:{track_id}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
-        await q.message.reply_text("درخواست پخش رادیوجوان به همراه ویس‌چت ارسال شد.")
-    elif d.startswith("jamplay:"):
+        download_callback = (
+            f"rjdown:{track_id}:{token}"
+            if RADIOJAVAN_FILE_DELIVERY_APPROVED else None
+        )
+        await q.message.reply_text(
+            "🎶 کنترل پخش ویس‌چت",
+            reply_markup=playback_controls_markup(download_callback),
+        )
+    elif d.startswith("rjdown:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-            return await q.message.reply_text("این دکمه را در گروهی که ربات عضو آن است استفاده کن.")
-        track_id = d.split(":", 1)[1]
+            return await q.message.reply_text("ارسال فایل فقط داخل گروه امکان‌پذیر است.")
+        parts = d.split(":")
+        if len(parts) != 3 or not parts[1].isdigit():
+            return await q.message.reply_text("درخواست ارسال فایل معتبر نیست.")
+        track_id, token = parts[1], parts[2]
+        session = search_sessions.get(token)
+        if (
+            not RADIOJAVAN_FILE_DELIVERY_APPROVED
+            or not session
+            or time.monotonic() - session["created_at"] > SEARCH_SESSION_TTL
+            or session["chat_id"] != q.message.chat.id
+            or session["user_id"] != uid
+        ):
+            search_sessions.pop(token, None)
+            return await q.message.reply_text("ارسال فایل برای این نتیجه فعال نیست؛ تنظیم مجوز و نتیجه را بررسی کن.")
+        marker = f"#NAVA_DOWNLOAD:RADIOJAVAN:{track_id}"
+        entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
+        await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
+        await q.message.reply_text("درخواست دانلود و ارسال فایل ثبت شد.")
+        elif d.startswith("jamplay:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("این دکمه را داخل گروه استفاده کن.")
+        parts = d.split(":")
+        if len(parts) != 4 or not parts[1].isdigit() or parts[3] not in {"0", "1"}:
+            return await q.message.reply_text("درخواست پخش معتبر نیست.")
+        track_id, token, can_download = parts[1], parts[2], parts[3]
+        session = search_sessions.get(token)
+        if (
+            not session
+            or time.monotonic() - session["created_at"] > SEARCH_SESSION_TTL
+            or session["chat_id"] != q.message.chat.id
+            or session["user_id"] != uid
+        ):
+            search_sessions.pop(token, None)
+            return await q.message.reply_text("این نتیجه منقضی شده یا متعلق به درخواست‌کننده نیست؛ دوباره جست‌وجو کن.")
         marker = f"#NAVA_PLAY:JAMENDO:{track_id}"
         entity = MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))
         await ctx.bot.send_message(chat_id=q.message.chat.id, text=marker, entities=[entity])
-        await q.message.reply_text("درخواست پخش به همراه ارسال شد؛ پس از دریافت، خودش تأیید می‌کند که آهنگ وارد صف شده است.")
-    elif d.startswith("jamdown:"):
+        download_callback = (
+            f"jamdown:{track_id}:{token}"
+            if can_download == "1"
+            and os.getenv("JAMENDO_FILE_DELIVERY_APPROVED", "").strip().lower() in {"1", "true", "yes", "on"}
+            else None
+        )
+        await q.message.reply_text(
+            "🎶 کنترل پخش ویس‌چت",
+            reply_markup=playback_controls_markup(download_callback),
+        )
+        elif d.startswith("jamdown:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("ارسال فایل فقط داخل گروه انجام می‌شود.")
         parts = d.split(":")
@@ -584,6 +685,25 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             pos=c.execute("SELECT COALESCE(MAX(position),0)+1 n FROM group_queue WHERE chat_id=?",(q.message.chat.id,)).fetchone()["n"]
             c.execute("INSERT INTO group_queue(chat_id,user_id,track_id,position) VALUES(?,?,?,?)",(q.message.chat.id,uid,tid,pos))
         await q.message.reply_text(f"✅ به صف گروه اضافه شد؛ جایگاه {pos}.")
+    elif d.startswith("vctrl:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("کنترل پخش فقط داخل گروه فعال است.")
+        command = d.split(":", 1)[1]
+        allowed_commands = {
+            "pause", "resume", "stop", "skip", "queue", "now",
+            "volume_up", "volume_down", "mute",
+        }
+        if command not in allowed_commands:
+            return await q.message.reply_text("این فرمان کنترل معتبر نیست.")
+        if command not in {"queue", "now"} and not owner(uid):
+            try:
+                member = await ctx.bot.get_chat_member(q.message.chat.id, uid)
+            except Exception:
+                log.exception("Could not verify playback controller permissions")
+                return await q.message.reply_text("دسترسی کنترل پخش بررسی نشد.")
+            if member.status not in ("administrator", "creator"):
+                return await q.message.reply_text("کنترل توقف و تنظیم صدا فقط برای مدیران گروه فعال است.")
+        await send_bridge_marker(ctx.bot, q.message.chat.id, command)
     elif d=="stats":
         with db() as c:
             users=c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
@@ -711,6 +831,10 @@ async def volume_cmd(u,ctx):
     await send_bridge_control(u,ctx,f"volume:{level}")
 
 
+async def mute_cmd(u,ctx):
+    await send_bridge_control(u,ctx,"mute")
+
+
 async def admin_cmd(u,ctx):
     if not owner(u.effective_user.id):
         return await u.effective_message.reply_text("این دستور فقط برای مدیر اصلی فعال است.")
@@ -772,7 +896,7 @@ def main():
         ("delete_my_data",delete_my_data_cmd),("search",search_cmd),("play",play_cmd),
         ("queue",queue_cmd),("now",now_cmd),("skip",skip_cmd),("next",next_cmd),
         ("chatid",chatid_cmd),("pause",pause_cmd),("resume",resume_cmd),
-        ("stop",stop_cmd),("volume",volume_cmd),
+        ("stop",stop_cmd),("volume",volume_cmd),("mute",mute_cmd),
         ("admin",admin_cmd),("backup",backup_cmd),
     ]:
         app.add_handler(CommandHandler(cmd,fn))
