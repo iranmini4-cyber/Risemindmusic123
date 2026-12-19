@@ -151,10 +151,22 @@ async def start_next_track(chat_id):
             title = item.get("title") or "آهنگ"
             artist = item.get("artist") or ""
             artist_text = f" — {artist}" if artist else ""
+            announcement = f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}"
+            # Keep required Creative Commons attribution for the international fallback.
+            # Radio Javan announcements intentionally contain no source label or link.
+            if item.get("kind") == "jamendo":
+                attribution = []
+                if item.get("license_url"):
+                    attribution.append(f"مجوز: {item['license_url']}")
+                if item.get("shareurl"):
+                    attribution.append(item["shareurl"])
+                if attribution:
+                    announcement += "\n" + "\n".join(attribution)
             try:
                 await client.send_message(
                     chat_id,
-                    f"🎶 اکنون در ویس‌چت پخش می‌شود: {title}{artist_text}",
+                    announcement,
+                    disable_web_page_preview=True,
                 )
             except Exception:
                 log.exception("Playback started but its group announcement failed")
