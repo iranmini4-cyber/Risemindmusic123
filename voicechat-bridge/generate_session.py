@@ -29,9 +29,9 @@ async def main():
     display_name = " ".join(
         part for part in (account.first_name, account.last_name) if part
     ) or "Telegram account"
-    print("\\nAuthorised account:", display_name)
+    print("\nAuthorised account:", display_name)
     print("Copy the full line below into Railway as STRING_SESSION.")
-    print("Treat it like your Telegram password. Do not send it to anyone.\\n")
+    print("Treat it like your Telegram password. Do not send it to anyone.\n")
     print(session_string)
 
 
