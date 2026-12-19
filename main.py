@@ -1194,12 +1194,19 @@ async def dispatch_saved_queue_track(bot, chat_id):
         if not row:
             return False
 
-        marker = f"#NAVA_PLAY:{row['queue_id']}"
+        companion_raw = get_setting("voicechat_companion_id")
+        if not companion_raw:
+            return False
+        companion_id = int(companion_raw)
+        marker = f"#NAVA_PLAY:{chat_id}:{row['queue_id']}"
         caption = marker + "\n🎵 " + row["title"]
         entities = [MessageEntity(type=MessageEntity.SPOILER, offset=0, length=len(marker))]
-        # Keep the row until Telegram confirms the audio message was sent.
+        # Send the audio privately to the already-paired player account. This
+        # keeps transport files out of the public group while retaining the
+        # target group and queue item in the hidden caption marker.
+        # Keep the row until Telegram confirms the private delivery succeeded.
         await bot.send_audio(
-            chat_id=chat_id,
+            chat_id=companion_id,
             audio=row["file_id"],
             title=row["title"],
             performer=row["artist"] or None,
