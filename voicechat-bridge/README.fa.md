@@ -27,7 +27,7 @@
 
     apt update
     apt install -y python3 python3-pip python3-venv ffmpeg git
-    git clone -b feat/nava-player-controls-download-20261219 https://github.com/iranmini4-cyber/Risemindmusic123.git
+    git clone -b feat/nava-music-free-bot-20261215 https://github.com/iranmini4-cyber/Risemindmusic123.git
     cd Risemindmusic123/voicechat-bridge
     python3 -m venv .venv
     . .venv/bin/activate
@@ -89,7 +89,7 @@
 
 ## محدودیت‌ها و امنیت
 
-- جست‌وجوی رادیوجوان از کتابخانهٔ جامعه‌محور `radiojavanapi==0.9.0` استفاده می‌کند؛ این کتابخانه API رسمی رادیوجوان نیست و ممکن است با تغییر سرویس از کار بیفتد. همهٔ قطعه‌ها لزوماً لینک HLS قابل‌پخش ندارند.
+- جست‌وجوی رادیوجوان از کتابخانهٔ جامعه‌محور `radiojavanapi==0.9.0` استفاده می‌کند؛ این کتابخانه API رسمی رادیوجوان نیست و ممکن است با تغییر سرویس از کار بیفتد. همهٔ قطعه‌ها لزوماً لینک HLS یا لینک مستقیم صوتی قابل‌پخش/دانلود ندارند.
 - شرایط عمومی رادیوجوان، دسترسی خودکار و استفاده غیرشخصی را به اجازهٔ صریح/کتبی مشروط می‌کند؛ از این اتصال فقط در محدوده مجوز معتبر استفاده کن.
 
 - همراه باید روشن و متصل به اینترنت بماند. `JAMENDO_CLIENT_ID` فقط برای پخش جایگزین‌های Jamendo لازم است؛ برای رادیوجوان ضروری نیست.
