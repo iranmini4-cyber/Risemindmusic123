@@ -38,9 +38,12 @@ class PrivateQueueProtocolTests(unittest.TestCase):
         companion.current_tracks.clear()
         companion.queue_locks.clear()
 
-    def test_real_pytgcalls_client_is_constructed_with_pyrogram(self):
+    def test_real_pytgcalls_client_is_constructed_with_kurigram(self):
         self.assertTrue(
             hasattr(companion.pyrogram_errors, "GroupcallForbidden")
+        )
+        self.assertTrue(
+            hasattr(companion.pyrogram_errors, "GroupcallInvalid")
         )
         self.assertIsInstance(companion.calls, companion.PyTgCalls)
 
