@@ -17,7 +17,21 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from pyrogram import Client, filters
+from pyrogram import errors as pyrogram_errors
 from pyrogram.raw import functions
+
+# PyTgCalls 3.0.1 imports GroupcallForbidden, while Pyrogram 2.0.106
+# may expose the same error with a different class spelling or omit the alias.
+# Normalise that symbol before importing/constructing PyTgCalls.
+if not hasattr(pyrogram_errors, "GroupcallForbidden"):
+    try:
+        pyrogram_errors.GroupcallForbidden = pyrogram_errors.GroupCallForbidden
+    except AttributeError:
+        class GroupcallForbidden(Exception):
+            pass
+
+        pyrogram_errors.GroupcallForbidden = GroupcallForbidden
+
 from pytgcalls import PyTgCalls, filters as call_filters
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
