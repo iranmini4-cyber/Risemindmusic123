@@ -20,17 +20,28 @@ from pyrogram import Client, filters
 from pyrogram import errors as pyrogram_errors
 from pyrogram.raw import functions
 
-# PyTgCalls 3.0.1 imports GroupcallForbidden, while Pyrogram 2.0.106
-# may expose the same error with a different class spelling or omit the alias.
-# Normalise that symbol before importing/constructing PyTgCalls.
+# PyTgCalls 3.0.1 expects the legacy GroupcallForbidden symbol.
+# Kurigram follows Telegram's newer error naming (GroupcallForbidden403);
+# expose the compatibility alias before PyTgCalls imports its Pyrogram adapter.
 if not hasattr(pyrogram_errors, "GroupcallForbidden"):
-    try:
-        pyrogram_errors.GroupcallForbidden = pyrogram_errors.GroupCallForbidden
-    except AttributeError:
-        class GroupcallForbidden(Exception):
-            pass
+    forbidden_error = getattr(pyrogram_errors, "GroupcallForbidden403", None)
+    if forbidden_error is None:
+        forbidden_error = getattr(pyrogram_errors, "GroupCallForbidden", None)
+    if forbidden_error is None:
+        raise ImportError(
+            "The installed MTProto client does not expose a group-call forbidden error; "
+            "install the pinned Kurigram version from voicechat-bridge/requirements.txt."
+        )
+    pyrogram_errors.GroupcallForbidden = forbidden_error
 
-        pyrogram_errors.GroupcallForbidden = GroupcallForbidden
+if not hasattr(pyrogram_errors, "GroupcallInvalid"):
+    invalid_error = getattr(pyrogram_errors, "GroupCallInvalid", None)
+    if invalid_error is None:
+        raise ImportError(
+            "The installed MTProto client does not expose GroupcallInvalid; "
+            "install the pinned Kurigram version from voicechat-bridge/requirements.txt."
+        )
+    pyrogram_errors.GroupcallInvalid = invalid_error
 
 from pytgcalls import PyTgCalls, filters as call_filters
 
