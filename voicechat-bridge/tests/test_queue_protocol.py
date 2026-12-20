@@ -38,6 +38,12 @@ class PrivateQueueProtocolTests(unittest.TestCase):
         companion.current_tracks.clear()
         companion.queue_locks.clear()
 
+    def test_real_pytgcalls_client_is_constructed_with_pyrogram(self):
+        self.assertTrue(
+            hasattr(companion.pyrogram_errors, "GroupcallForbidden")
+        )
+        self.assertIsInstance(companion.calls, companion.PyTgCalls)
+
     def test_private_queue_marker_parses_group_and_queue_ids(self):
         self.assertEqual(
             companion.parse_private_queue_marker(
