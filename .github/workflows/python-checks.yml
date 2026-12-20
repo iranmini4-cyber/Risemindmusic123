@@ -64,6 +64,9 @@ jobs:
       - name: Verify installed PyTgCalls 3.0.1 sync facade
         run: python -c "import inspect, pyrogram, pytgcalls, ntgcalls; from pytgcalls import PyTgCalls, filters, idle; import jamendo_catalog; names=('run','start','play','pause','resume','leave_call','change_volume_call','on_update'); assert all(callable(getattr(PyTgCalls,name,None)) for name in names); assert not inspect.iscoroutinefunction(PyTgCalls.run); assert not inspect.iscoroutinefunction(PyTgCalls.play); assert callable(filters.stream_end) and callable(idle); print('PyTgCalls 3.0.1 synchronous facade and stream/control API verified')"
 
+      - name: Test private queue handoff protocol
+        run: python -m unittest discover -s voicechat-bridge/tests -v
+
   cloud-voicechat-image:
     name: Cloud voice-chat Docker image
     runs-on: ubuntu-latest
