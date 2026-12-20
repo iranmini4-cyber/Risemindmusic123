@@ -83,7 +83,7 @@ class PrivateQueueProtocolTests(unittest.TestCase):
 
         self.assertEqual(send_message.await_count, 2)
         send_message.assert_awaited_with(
-            "NavaMusicOfficialBot",
+            "navamusicofficialbot",
             "#NAVA_ACK:-100123:7",
         )
         sleep.assert_awaited_once_with(2)
