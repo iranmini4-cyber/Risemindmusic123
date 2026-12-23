@@ -19,7 +19,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks_page
 from radiojavan_catalog import RadioJavanError, search_tracks as search_radiojavan_tracks
-from music_query import normalize_music_query
+from music_query import is_persian_query, normalize_music_query
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
@@ -518,10 +518,13 @@ async def show_music_results(message, query, requester_id=None):
     try:
         results = await asyncio.to_thread(search_radiojavan_tracks, query, 8)
     except RadioJavanError as exc:
-        log.warning("Radio Javan search unavailable: %s", exc)
-        await message.reply_text("جست‌وجوی آرشیو موسیقی ایرانی فعلاً در دسترس نیست؛ آرشیو جایگزین بررسی می‌شود.")
-        if os.getenv("JAMENDO_CLIENT_ID", "").strip():
+        log.warning("Iranian music catalogue search unavailable: %s", exc)
+        if is_persian_query(query):
+            await message.reply_text("جست‌وجوی موسیقی ایرانی فعلاً پاسخ نداد؛ کمی بعد دوباره امتحان کن.")
+        elif os.getenv("JAMENDO_CLIENT_ID", "").strip():
             await show_jamendo_results(message, query, requester_id=requester_id, enforce_cooldown=False)
+        else:
+            await message.reply_text("جست‌وجوی موسیقی فعلاً در دسترس نیست.")
         return
 
     if results:
@@ -534,21 +537,18 @@ async def show_music_results(message, query, requester_id=None):
             )
         ]
         if not usable_results:
-            if os.getenv("JAMENDO_CLIENT_ID", "").strip():
-                await message.reply_text(
-                    "برای این جست‌وجو نتیجه پیدا شد، اما گزینهٔ پخش فعال نیست؛ آرشیو مجاز جایگزین بررسی می‌شود."
-                )
+            if not is_persian_query(query) and os.getenv("JAMENDO_CLIENT_ID", "").strip():
                 await show_jamendo_results(
                     message, query, requester_id=requester_id, enforce_cooldown=False
                 )
                 return
 
-            lines = [f"برای «{query}» نتیجه پیدا شد، اما هیچ‌کدام لینک پخش فعال ندارند."]
+            lines = [f"برای «{query}» نتیجه پیدا شد، اما لینک صوتی قابل‌پخش در دسترس نیست."]
             lines.extend(
                 f"{index}. {item['title']} — {item['artist']}"
                 for index, item in enumerate(results, start=1)
             )
-            lines.append("در حال حاضر گزینهٔ جایگزین پخش فعال نیست.")
+            lines.append("برای پخش این عنوان، نسخه‌ای با مجوز و لینک صوتی معتبر لازم است.")
             await message.reply_text("\n".join(lines), disable_web_page_preview=True)
             return
 
@@ -593,11 +593,11 @@ async def show_music_results(message, query, requester_id=None):
         )
         return
 
-    if os.getenv("JAMENDO_CLIENT_ID", "").strip():
+    if not is_persian_query(query) and os.getenv("JAMENDO_CLIENT_ID", "").strip():
         await show_jamendo_results(message, query, requester_id=requester_id, enforce_cooldown=False)
     else:
         await message.reply_text(
-            f"برای «{query}» در آرشیو فعلی نتیجه‌ای پیدا نشد. نام کامل خواننده یا عنوان آهنگ را امتحان کن."
+            f"برای «{query}» در آرشیو موسیقی ایرانی نتیجه‌ای پیدا نشد. نام کامل خواننده یا عنوان آهنگ را امتحان کن."
         )
 
 
