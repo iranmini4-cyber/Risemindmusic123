@@ -6,6 +6,7 @@ from rtmp_player import (
     RtmpPlayer,
     build_ffmpeg_command,
     build_rtmp_publish_url,
+    verify_ffmpeg_rtmp_support,
 )
 
 
@@ -63,12 +64,22 @@ class RtmpPlayerTests(unittest.TestCase):
                 "rtmp://dc4-1.rtmp.t.me/s/test-key:abc123456",
             )
 
+    def test_bundled_ffmpeg_supports_rtmp_output(self):
+        import imageio_ffmpeg
+
+        publish_url = build_rtmp_publish_url(
+            "rtmp://dc4-1.rtmp.t.me/s/",
+            "test-key:abc123456",
+        )
+        verify_ffmpeg_rtmp_support(imageio_ffmpeg.get_ffmpeg_exe(), publish_url)
+
     def test_player_is_scoped_to_one_negative_group_id(self):
         player = RtmpPlayer(
             "rtmp://dc4-1.rtmp.t.me/s/",
             "test-key:abc123456",
             -1001234567890,
             ffmpeg_path="/usr/bin/ffmpeg",
+            verify_ffmpeg=False,
         )
         self.assertTrue(player.is_configured_for(-1001234567890))
         self.assertFalse(player.is_configured_for(-1009999999999))
