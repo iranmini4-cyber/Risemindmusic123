@@ -106,10 +106,10 @@ def verify_ffmpeg_rtmp_support(ffmpeg_path, publish_url):
         raise RtmpConfigurationError(
             "The bundled FFmpeg binary could not be checked."
         ) from None
-    output = (result.stdout or "") + "\\n" + (result.stderr or "")
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
     output_sections = output.split("Output:", 1)
     if len(output_sections) != 2 or not re.search(
-        rf"(?m)^\\s*{re.escape(scheme)}\\s*$", output_sections[1], re.IGNORECASE
+        rf"(?m)^\s*{re.escape(scheme)}\s*$", output_sections[1], re.IGNORECASE
     ):
         raise RtmpConfigurationError(
             f"The bundled FFmpeg does not support {scheme.upper()} output."
