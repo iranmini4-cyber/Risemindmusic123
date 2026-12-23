@@ -159,10 +159,14 @@ def add_track(file_id, file_unique_id, title, artist="", duration=0, added_by=No
 
 
 def menu():
-    return K([[B("🎧 جست‌وجو و پخش",callback_data="search"),B("🎵 کتابخانه",callback_data="library")],
-              [B("❤️ علاقه‌مندی‌ها",callback_data="favs"),B("📂 پلی‌لیست‌ها",callback_data="pls")],
-              [B("🕘 تاریخچه",callback_data="history"),B("📊 آمار",callback_data="stats")],
-              [B("👥 دعوت دوستان",callback_data="invite"),B("ℹ️ راهنما",callback_data="help")]])
+    """Main menu with a prominent Telegram-styled add-to-group deep link."""
+    return K([
+        [B("➕ افزودن نوا موزیک به گروه", url="https://t.me/NavaMusicOfficialBot?startgroup=add", style="primary")],
+        [B("🎧 جست‌وجو و پخش", callback_data="search"), B("🎵 کتابخانه", callback_data="library")],
+        [B("❤️ علاقه‌مندی‌ها", callback_data="favs"), B("📂 پلی‌لیست‌ها", callback_data="pls")],
+        [B("🕘 تاریخچه", callback_data="history"), B("📊 آمار", callback_data="stats")],
+        [B("👥 دعوت دوستان", callback_data="invite"), B("ℹ️ راهنما", callback_data="help")],
+    ])
 
 
 def playback_controls_markup(download_callback=None):
