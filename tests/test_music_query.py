@@ -32,6 +32,12 @@ class MusicQueryTests(unittest.TestCase):
         self.assertEqual(normalize_music_query("   "), "")
         self.assertEqual(normalize_music_query(None), "")
 
+    def test_detects_persian_script(self):
+        from music_query import is_persian_query
+
+        self.assertTrue(is_persian_query("مهدی جهانی"))
+        self.assertFalse(is_persian_query("Taylor Swift"))
+
 
 if __name__ == "__main__":
     unittest.main()
