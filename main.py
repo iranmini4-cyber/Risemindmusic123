@@ -17,7 +17,7 @@ from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks_page
-from radiojavan_catalog import RadioJavanError, search_tracks as search_radiojavan_tracks
+from radiojavan_catalog import (\n    RadioJavanError,\n    fetch_track as fetch_radiojavan_track,\n    search_tracks as search_radiojavan_tracks,\n)\nfrom rtmp_player import RtmpConfigurationError, RtmpPlaybackError, RtmpPlayer
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
@@ -33,6 +33,32 @@ RADIOJAVAN_FILE_DELIVERY_APPROVED = os.getenv(
 ).strip().lower() in {"1", "true", "yes", "on"}
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("newbot")
+
+
+RTMP_SERVER_URL = os.getenv("TELEGRAM_RTMP_SERVER_URL", "").strip()
+RTMP_STREAM_KEY = os.getenv("TELEGRAM_RTMP_STREAM_KEY", "").strip()
+RTMP_CHAT_ID = os.getenv("TELEGRAM_RTMP_CHAT_ID", "").strip()
+rtmp_player = None
+if any((RTMP_SERVER_URL, RTMP_STREAM_KEY, RTMP_CHAT_ID)):
+    if not all((RTMP_SERVER_URL, RTMP_STREAM_KEY, RTMP_CHAT_ID)):
+        log.error("RTMP fallback disabled: set all TELEGRAM_RTMP_* variables.")
+    else:
+        try:
+            rtmp_player = RtmpPlayer(RTMP_SERVER_URL, RTMP_STREAM_KEY, RTMP_CHAT_ID)
+            log.info("Optional RTMP music mode configured for one group.")
+        except RtmpConfigurationError as exc:
+            log.error("RTMP fallback disabled: %s", exc)
+
+
+def rtmp_enabled_for(chat_id):
+    return rtmp_player is not None and rtmp_player.is_configured_for(chat_id)
+
+
+def rtmp_controls_markup():
+    return K([[
+        B("⏭ آهنگ بعدی", callback_data="rctrl:skip"),
+        B("⏹ توقف پخش", callback_data="rctrl:stop"),
+    ]])
 
 
 @contextmanager
@@ -306,6 +332,8 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None, enfo
             row = [
                 B("🎧 پخش در ویس‌چت", callback_data=f"jamplay:{item['id']}:{search_token}:{int(item['audiodownload_allowed'])}")
             ]
+            if rtmp_enabled_for(message.chat.id) and search_token:
+                row.append(B("📡 پخش RTMP", callback_data=f"jamrtmp:{item['id']}:{search_token}"))
             if file_delivery_enabled and item["audiodownload_allowed"] and search_token:
                 row.append(B("📥 دانلود و ارسال", callback_data=f"jamdown:{item['id']}:{search_token}"))
         else:
@@ -375,6 +403,8 @@ async def show_music_results(message, query, requester_id=None):
                         callback_data=f"rjplay:{item['id']}:{search_token}:{int(item['playback_available'])}:{int(item.get('download_available', False))}",
                     )
                 ]
+                if rtmp_enabled_for(message.chat.id) and search_token:
+                    row.append(B("📡 پخش RTMP", callback_data=f"rjrtmp:{item['id']}:{search_token}"))
                 if (
                     RADIOJAVAN_FILE_DELIVERY_APPROVED
                     and item.get("download_available")
@@ -515,6 +545,86 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
             offset=int(offset_text),
             requester_id=uid,
         )
+    elif d.startswith("rjrtmp:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("این دکمه را داخل گروه استفاده کن.")
+        parts = d.split(":")
+        if len(parts) != 3 or not parts[1].isdigit():
+            return await q.message.reply_text("درخواست RTMP معتبر نیست.")
+        track_id, token = parts[1], parts[2]
+        session = search_sessions.get(token)
+        if (
+            not rtmp_enabled_for(q.message.chat.id)
+            or not session
+            or time.monotonic() - session["created_at"] > SEARCH_SESSION_TTL
+            or session["chat_id"] != q.message.chat.id
+            or session["user_id"] != uid
+        ):
+            search_sessions.pop(token, None)
+            return await q.message.reply_text("این نتیجه منقضی شده یا RTMP برای این گروه تنظیم نشده است.")
+        try:
+            item = await asyncio.to_thread(fetch_radiojavan_track, track_id)
+            status = await rtmp_player.enqueue(
+                q.message.chat.id,
+                {"title": item["title"], "url": item["stream_url"]},
+            )
+        except (RadioJavanError, RtmpPlaybackError, OverflowError) as exc:
+            log.warning("RTMP request failed for Radio Javan track %s: %s", track_id, type(exc).__name__)
+            return await q.message.reply_text("پخش RTMP شروع نشد؛ لینک آهنگ، تنظیمات RTMP و وضعیت میزبان را بررسی کن.")
+        await q.message.reply_text(
+            "📡 آهنگ به پخش RTMP اضافه شد. اگر صفحه پخش تلگرام باز است، گزینه «Start Streaming» را بزن.\n"
+            f"آهنگ جاری: {status.get('current') or item['title']}\n"
+            "این حالت یک‌طرفه است؛ اعضای گروه نمی‌توانند در همان تماس صحبت کنند.",
+            reply_markup=rtmp_controls_markup(),
+        )
+    elif d.startswith("jamrtmp:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("این دکمه را داخل گروه استفاده کن.")
+        parts = d.split(":")
+        if len(parts) != 3 or not parts[1].isdigit():
+            return await q.message.reply_text("درخواست RTMP معتبر نیست.")
+        track_id, token = parts[1], parts[2]
+        session = search_sessions.get(token)
+        if (
+            not rtmp_enabled_for(q.message.chat.id)
+            or not session
+            or time.monotonic() - session["created_at"] > SEARCH_SESSION_TTL
+            or session["chat_id"] != q.message.chat.id
+            or session["user_id"] != uid
+        ):
+            search_sessions.pop(token, None)
+            return await q.message.reply_text("این نتیجه منقضی شده یا RTMP برای این گروه تنظیم نشده است.")
+        try:
+            item = await asyncio.to_thread(fetch_track, track_id)
+            status = await rtmp_player.enqueue(
+                q.message.chat.id,
+                {"title": item["title"], "url": item["audio"]},
+            )
+        except (JamendoError, RtmpPlaybackError, OverflowError) as exc:
+            log.warning("RTMP request failed for Jamendo track %s: %s", track_id, type(exc).__name__)
+            return await q.message.reply_text("پخش RTMP شروع نشد؛ لینک آهنگ، تنظیمات RTMP و وضعیت میزبان را بررسی کن.")
+        await q.message.reply_text(
+            "📡 آهنگ به پخش RTMP اضافه شد. اگر صفحه پخش تلگرام باز است، گزینه «Start Streaming» را بزن.\n"
+            f"آهنگ جاری: {status.get('current') or item['title']}\n"
+            "این حالت یک‌طرفه است؛ اعضای گروه نمی‌توانند در همان تماس صحبت کنند.",
+            reply_markup=rtmp_controls_markup(),
+        )
+    elif d.startswith("rctrl:"):
+        if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return await q.message.reply_text("کنترل RTMP فقط داخل گروه فعال است.")
+        if not rtmp_enabled_for(q.message.chat.id):
+            return await q.message.reply_text("RTMP برای این گروه تنظیم نشده است.")
+        if not await require_group_admin(u, ctx):
+            return
+        command = d.split(":", 1)[1]
+        if command == "skip":
+            started = await rtmp_player.skip(q.message.chat.id)
+            await q.message.reply_text("آهنگ بعدی شروع شد." if started else "آهنگ دیگری در صف نیست.")
+        elif command == "stop":
+            await rtmp_player.stop(q.message.chat.id)
+            await q.message.reply_text("پخش RTMP متوقف شد. پایان تماس را از داخل تلگرام انجام بده.")
+        else:
+            await q.message.reply_text("فرمان RTMP نامعتبر است.")
     elif d.startswith("rjplay:"):
         if chat_type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return await q.message.reply_text("این دکمه را داخل گروه استفاده کن.")
@@ -730,6 +840,46 @@ async def chatid_cmd(u,ctx):
     await u.effective_message.reply_text(f"شناسه این گفتگو: {chat.id}")
 
 
+async def rtmp_status_cmd(u, ctx):
+    chat = u.effective_chat
+    if chat is None or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return await u.effective_message.reply_text("وضعیت RTMP فقط داخل گروه نمایش داده می‌شود.")
+    if not rtmp_enabled_for(chat.id):
+        return await u.effective_message.reply_text("RTMP برای این گروه تنظیم نشده است.")
+    status = rtmp_player.status(chat.id)
+    lines = ["📡 وضعیت پخش RTMP"]
+    if status["active"]:
+        lines.append("در حال پخش: " + (status["current"] or "آهنگ"))
+    else:
+        lines.append("اکنون پخشی فعال نیست.")
+    if status["queued"]:
+        lines.append("صف بعدی:")
+        lines.extend(f"{index}. {title}" for index, title in enumerate(status["queued"], 1))
+    if status.get("last_error"):
+        lines.append("آخرین وضعیت خطا: " + status["last_error"])
+    await u.effective_message.reply_text("\\n".join(lines), reply_markup=rtmp_controls_markup())
+
+
+async def rtmp_skip_cmd(u, ctx):
+    if not await require_group_admin(u, ctx):
+        return
+    chat = u.effective_chat
+    if not rtmp_enabled_for(chat.id):
+        return await u.effective_message.reply_text("RTMP برای این گروه تنظیم نشده است.")
+    started = await rtmp_player.skip(chat.id)
+    await u.effective_message.reply_text("آهنگ بعدی شروع شد." if started else "آهنگ دیگری در صف نیست.")
+
+
+async def rtmp_stop_cmd(u, ctx):
+    if not await require_group_admin(u, ctx):
+        return
+    chat = u.effective_chat
+    if not rtmp_enabled_for(chat.id):
+        return await u.effective_message.reply_text("RTMP برای این گروه تنظیم نشده است.")
+    await rtmp_player.stop(chat.id)
+    await u.effective_message.reply_text("پخش RTMP متوقف شد. پایان تماس را از داخل تلگرام انجام بده.")
+
+
 async def queue_cmd(u,ctx):
     await send_bridge_control(u, ctx, "queue", require_admin=False)
 
@@ -902,6 +1052,7 @@ def main():
         ("queue",queue_cmd),("now",now_cmd),("skip",skip_cmd),("next",next_cmd),
         ("chatid",chatid_cmd),("pause",pause_cmd),("resume",resume_cmd),
         ("stop",stop_cmd),("volume",volume_cmd),("mute",mute_cmd),
+        ("rtmp_status",rtmp_status_cmd),("rtmp_skip",rtmp_skip_cmd),("rtmp_stop",rtmp_stop_cmd),
         ("admin",admin_cmd),("backup",backup_cmd),
     ]:
         app.add_handler(CommandHandler(cmd,fn))
