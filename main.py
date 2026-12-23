@@ -19,6 +19,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks_page
 from radiojavan_catalog import RadioJavanError, search_tracks as search_radiojavan_tracks
+from music_query import normalize_music_query
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
@@ -408,7 +409,7 @@ async def show_list(message, rows, label):
 
 
 async def show_jamendo_results(message, query, offset=0, requester_id=None, enforce_cooldown=True):
-    query = " ".join((query or "").split())[:100]
+    query = normalize_music_query(query)
     if not query:
         await message.reply_text("نام آهنگ یا خواننده را بعد از /play بنویس.")
         return
@@ -453,8 +454,7 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None, enfo
         message_text = (
             f"در این بخش برای «{query}» قطعه‌ای با مجوز قابل‌قبول پیدا نشد."
             if has_more else
-            f"برای «{query}» در کاتالوگ مجاز فعلی نتیجه‌ای پیدا نشد. "
-            "Jamendo بیشتر موسیقی مستقل و Creative Commons دارد و آرشیو کامل آهنگ‌های تجاری ایرانی نیست."
+            f"برای «{query}» در آرشیو مجاز فعلی نتیجه‌ای پیدا نشد. نام کامل خواننده یا عنوان آهنگ را امتحان کن."
         )
         await message.reply_text(message_text, reply_markup=K(buttons) if buttons else None)
         return
@@ -493,7 +493,7 @@ async def show_jamendo_results(message, query, offset=0, requester_id=None, enfo
 
 async def show_music_results(message, query, requester_id=None):
     """Search Radio Javan first; fall back when results have no usable delivery option."""
-    query = " ".join((query or "").split())[:100]
+    query = normalize_music_query(query)
     if not query:
         await message.reply_text("نام آهنگ یا خواننده را بنویس.")
         return
@@ -519,7 +519,7 @@ async def show_music_results(message, query, requester_id=None):
         results = await asyncio.to_thread(search_radiojavan_tracks, query, 8)
     except RadioJavanError as exc:
         log.warning("Radio Javan search unavailable: %s", exc)
-        await message.reply_text("جست‌وجوی رادیوجوان موقتاً پاسخ نداد؛ منبع خارجی به‌عنوان جایگزین بررسی می‌شود.")
+        await message.reply_text("جست‌وجوی آرشیو موسیقی ایرانی فعلاً در دسترس نیست؛ آرشیو جایگزین بررسی می‌شود.")
         if os.getenv("JAMENDO_CLIENT_ID", "").strip():
             await show_jamendo_results(message, query, requester_id=requester_id, enforce_cooldown=False)
         return
@@ -536,19 +536,19 @@ async def show_music_results(message, query, requester_id=None):
         if not usable_results:
             if os.getenv("JAMENDO_CLIENT_ID", "").strip():
                 await message.reply_text(
-                    "رادیوجوان برای این جست‌وجو نتیجه پیدا کرد، اما لینک پخش یا دریافتِ فعال ندارد؛ منبع مکمل بررسی می‌شود."
+                    "برای این جست‌وجو نتیجه پیدا شد، اما گزینهٔ پخش فعال نیست؛ آرشیو مجاز جایگزین بررسی می‌شود."
                 )
                 await show_jamendo_results(
                     message, query, requester_id=requester_id, enforce_cooldown=False
                 )
                 return
 
-            lines = [f"نتایج رادیوجوان برای «{query}» پیدا شد، اما هیچ‌کدام لینک پخش پشتیبانی‌شده ندارند."]
+            lines = [f"برای «{query}» نتیجه پیدا شد، اما هیچ‌کدام لینک پخش فعال ندارند."]
             lines.extend(
                 f"{index}. {item['title']} — {item['artist']}"
                 for index, item in enumerate(results, start=1)
             )
-            lines.append("در حال حاضر منبع مکمل Jamendo هم تنظیم نشده است.")
+            lines.append("در حال حاضر گزینهٔ جایگزین پخش فعال نیست.")
             await message.reply_text("\n".join(lines), disable_web_page_preview=True)
             return
 
@@ -597,7 +597,7 @@ async def show_music_results(message, query, requester_id=None):
         await show_jamendo_results(message, query, requester_id=requester_id, enforce_cooldown=False)
     else:
         await message.reply_text(
-            f"در رادیوجوان برای «{query}» نتیجه‌ای پیدا نشد و منبع مکمل خارجی هم تنظیم نشده است."
+            f"برای «{query}» در آرشیو فعلی نتیجه‌ای پیدا نشد. نام کامل خواننده یا عنوان آهنگ را امتحان کن."
         )
 
 
