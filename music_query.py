@@ -62,3 +62,9 @@ def normalize_music_query(value):
             break
 
     return query[:100]
+
+
+
+def is_persian_query(value):
+    """Return True when the query contains Persian/Arabic-script characters."""
+    return isinstance(value, str) and any("\u0600" <= char <= "\u06FF" for char in value)
