@@ -235,10 +235,14 @@ async def send_saved_queue_summary(message, chat_id):
 
 
 def menu():
-    return K([[B("🎧 جست‌وجو و پخش",callback_data="search"),B("🎵 کتابخانه",callback_data="library")],
-              [B("❤️ علاقه‌مندی‌ها",callback_data="favs"),B("📂 پلی‌لیست‌ها",callback_data="pls")],
-              [B("🕘 تاریخچه",callback_data="history"),B("📊 آمار",callback_data="stats")],
-              [B("👥 دعوت دوستان",callback_data="invite"),B("ℹ️ راهنما",callback_data="help")]])
+    """Main menu with a prominent Telegram-styled add-to-group deep link."""
+    return K([
+        [B("➕ افزودن به گروه", url="https://t.me/NavaMusicOfficialBot?startgroup=add", style="primary")],
+        [B("🎧 جست‌وجو و پخش", callback_data="search"), B("🎵 کتابخانه", callback_data="library")],
+        [B("❤️ علاقه‌مندی‌ها", callback_data="favs"), B("📂 پلی‌لیست‌ها", callback_data="pls")],
+        [B("🕘 تاریخچه", callback_data="history"), B("📊 آمار", callback_data="stats")],
+        [B("👥 دعوت دوستان", callback_data="invite"), B("ℹ️ راهنما", callback_data="help")],
+    ])
 
 
 def playback_controls_markup(download_callback=None):
@@ -347,8 +351,10 @@ async def help_cmd(u,ctx):
         "• وضعیت صف: /queue و آهنگ فعلی: /now.\n"
         "• آهنگ‌های «افزودن به صف گروه» پس از پایان پخش به‌صورت خودکار نوبت می‌گیرند؛ /next مورد بعدی صف کتابخانه را دستی وارد صف زنده می‌کند.\n"
         "• کنترل مدیر گروه: /skip، /pause، /resume، /stop و /volume 50.\n"
-        "• سیاست حریم خصوصی: /privacy؛ حذف اطلاعات حساب: /delete_my_data.\n\n"
-        "پخش زنده به سرویس همراه MTProto/PyTgCalls نیاز دارد. حساب پخش‌کننده پس از یک تأیید اولیه توسط مالک، خودکار به گروه دعوت و برای مدیریت ویس‌چت آماده می‌شود.",
+        "• سیاست حریم خصوصی: /privacy؛ حذف اطلاعات حساب: /delete_my_data.\n"
+        "• در گروه، فرمان‌ها و دکمه‌های پخش فقط برای مدیران همان گروه و مالک نوا موزیک فعال هستند.\n\n"
+        "وقتی آهنگ را برای ویس‌چت انتخاب کنی، همراه MTProto/PyTgCalls به گروه می‌پیوندد؛ اگر تماس صوتی فعال نباشد و حساب همراه مجوز مدیریت تماس داشته باشد، خودش تماس را ایجاد می‌کند و پخش را شروع می‌کند. " 
+        "حساب پخش‌کننده پس از تأیید اولیه مالک، به گروه دعوت و فقط مجوز مدیریت ویس‌چت را دریافت می‌کند.",
         reply_markup=menu())
 
 
@@ -614,6 +620,9 @@ def create_search_session(query, chat_id, user_id, now):
 
 
 async def play_cmd(u,ctx):
+    if u.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if not await require_group_admin(u, ctx):
+            return
     query = " ".join(ctx.args).strip()
     if not query:
         await u.effective_message.reply_text("روش استفاده: /play نام آهنگ یا خواننده")
@@ -695,6 +704,9 @@ async def text_message(u,ctx):
         except sqlite3.IntegrityError:
             await u.effective_message.reply_text("این نام قبلاً استفاده شده است.",reply_markup=menu())
         return
+    if u.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if not await require_group_admin(u, ctx):
+            return
     await show_music_results(u.effective_message, value)
 
 
@@ -717,12 +729,36 @@ async def audio_message(u,ctx):
     await u.effective_message.reply_text(f"✅ «{title}» به کتابخانه اضافه شد.")
 
 
+async def is_group_admin_or_owner(bot, chat_id, user_id):
+    """Return True only for the configured bot owner or a Telegram group admin."""
+    if user_id is None:
+        return False
+    if owner(user_id):
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+    except Exception:
+        log.exception("Could not verify group administrator status for callback")
+        return False
+    return member.status in ("administrator", "creator")
+
+
 async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
     q=u.callback_query
     await q.answer()
     d=q.data or ""
     uid=q.from_user.id
     chat_type=q.message.chat.type
+    protected_group_callbacks = (
+        "jamnext:", "rjplay:", "rjdown:", "jamplay:", "jamdown:",
+        "send:", "qadd:", "vctrl:",
+    )
+    if (
+        chat_type in (ChatType.GROUP, ChatType.SUPERGROUP)
+        and d.startswith(protected_group_callbacks)
+        and not await is_group_admin_or_owner(ctx.bot, q.message.chat.id, uid)
+    ):
+        return await q.message.reply_text("فقط مدیران گروه و مالک نوا موزیک اجازه اجرای این عملیات را دارند.")
     if d == "privacydelete_cancel":
         if chat_type != ChatType.PRIVATE:
             return await q.message.reply_text("این عملیات فقط در گفت‌وگوی خصوصی قابل انجام است.")
@@ -1012,14 +1048,8 @@ async def callback(u: Update,ctx: ContextTypes.DEFAULT_TYPE):
         }
         if command not in allowed_commands:
             return await q.message.reply_text("این فرمان کنترل معتبر نیست.")
-        if command not in {"queue", "now"} and not owner(uid):
-            try:
-                member = await ctx.bot.get_chat_member(q.message.chat.id, uid)
-            except Exception:
-                log.exception("Could not verify playback controller permissions")
-                return await q.message.reply_text("دسترسی کنترل پخش بررسی نشد.")
-            if member.status not in ("administrator", "creator"):
-                return await q.message.reply_text("کنترل توقف و تنظیم صدا فقط برای مدیران گروه فعال است.")
+        if not await is_group_admin_or_owner(ctx.bot, q.message.chat.id, uid):
+            return await q.message.reply_text("فقط مدیران گروه و مالک نوا موزیک اجازه کنترل پخش را دارند.")
         await send_bridge_marker(ctx.bot, q.message.chat.id, command)
         if command == "queue":
             await send_saved_queue_summary(q.message, q.message.chat.id)
@@ -1041,6 +1071,9 @@ async def chatid_cmd(u,ctx):
     chat = u.effective_chat
     if chat is None:
         return
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if not await require_group_admin(u, ctx):
+            return
     await u.effective_message.reply_text(f"شناسه این گفتگو: {chat.id}")
 
 
@@ -1048,12 +1081,14 @@ async def queue_cmd(u,ctx):
     chat = u.effective_chat
     if chat is None or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         return await u.effective_message.reply_text("نمایش صف فقط داخل گروه فعال است.")
+    if not await require_group_admin(u, ctx):
+        return
     await send_bridge_marker(ctx.bot, chat.id, "queue")
     await send_saved_queue_summary(u.effective_message, chat.id)
 
 
 async def now_cmd(u,ctx):
-    await send_bridge_control(u, ctx, "now", require_admin=False)
+    await send_bridge_control(u, ctx, "now")
 
 
 async def skip_cmd(u,ctx):
@@ -1066,18 +1101,10 @@ async def require_group_admin(u,ctx):
     if chat is None or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         await u.effective_message.reply_text("این دستور فقط داخل گروه قابل استفاده است.")
         return False
-    if user is not None and owner(user.id):
+    if await is_group_admin_or_owner(ctx.bot, chat.id, user.id if user else None):
         return True
-    try:
-        member = await ctx.bot.get_chat_member(chat.id, user.id)
-    except Exception:
-        log.exception("Could not verify group administrator status")
-        await u.effective_message.reply_text("نتوانستم دسترسی مدیر گروه را بررسی کنم.")
-        return False
-    if member.status not in ("administrator", "creator"):
-        await u.effective_message.reply_text("این دستور فقط برای مدیران گروه فعال است.")
-        return False
-    return True
+    await u.effective_message.reply_text("فقط مدیران گروه و مالک نوا موزیک اجازه اجرای این دستور را دارند.")
+    return False
 
 
 
