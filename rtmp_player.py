@@ -6,6 +6,7 @@ It never uses a Telegram user session or API_ID/API_HASH.
 """
 import asyncio
 import re
+import subprocess
 from collections import deque
 from urllib.parse import urlsplit
 
@@ -88,10 +89,37 @@ def build_ffmpeg_command(ffmpeg_path, input_url, publish_url):
     ]
 
 
+def verify_ffmpeg_rtmp_support(ffmpeg_path, publish_url):
+    """Fail closed unless the bundled FFmpeg can publish with the URL's protocol."""
+    scheme = urlsplit(str(publish_url)).scheme.lower()
+    if scheme not in {"rtmp", "rtmps"}:
+        raise RtmpConfigurationError("The Telegram publishing URL must use RTMP or RTMPS.")
+    try:
+        result = subprocess.run(
+            [str(ffmpeg_path), "-hide_banner", "-protocols"],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RtmpConfigurationError(
+            "The bundled FFmpeg binary could not be checked."
+        ) from None
+    output = (result.stdout or "") + "\\n" + (result.stderr or "")
+    output_sections = output.split("Output:", 1)
+    if len(output_sections) != 2 or not re.search(
+        rf"(?m)^\\s*{re.escape(scheme)}\\s*$", output_sections[1], re.IGNORECASE
+    ):
+        raise RtmpConfigurationError(
+            f"The bundled FFmpeg does not support {scheme.upper()} output."
+        )
+
+
 class RtmpPlayer:
     """One configured Telegram group, one active RTMP publisher, bounded queue."""
 
-    def __init__(self, server_url, stream_key, chat_id, ffmpeg_path=None):
+    def __init__(self, server_url, stream_key, chat_id, ffmpeg_path=None, verify_ffmpeg=True):
         try:
             self.chat_id = int(chat_id)
         except (TypeError, ValueError):
@@ -101,6 +129,8 @@ class RtmpPlayer:
 
         self._publish_url = build_rtmp_publish_url(server_url, stream_key)
         self._ffmpeg_path = str(ffmpeg_path or imageio_ffmpeg.get_ffmpeg_exe())
+        if verify_ffmpeg:
+            verify_ffmpeg_rtmp_support(self._ffmpeg_path, self._publish_url)
         self._queue = deque()
         self._process = None
         self._current = None
