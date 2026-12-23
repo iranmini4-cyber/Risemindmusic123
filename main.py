@@ -17,7 +17,12 @@ from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from jamendo_catalog import JamendoError, can_download_track, fetch_track, search_tracks_page
-from radiojavan_catalog import (\n    RadioJavanError,\n    fetch_track as fetch_radiojavan_track,\n    search_tracks as search_radiojavan_tracks,\n)\nfrom rtmp_player import RtmpConfigurationError, RtmpPlaybackError, RtmpPlayer
+from radiojavan_catalog import (
+    RadioJavanError,
+    fetch_track as fetch_radiojavan_track,
+    search_tracks as search_radiojavan_tracks,
+)
+from rtmp_player import RtmpConfigurationError, RtmpPlaybackError, RtmpPlayer
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEFAULT_DB_PATH = "/data/new_bot.sqlite3" if Path("/data").exists() else "data/new_bot.sqlite3"
@@ -857,7 +862,7 @@ async def rtmp_status_cmd(u, ctx):
         lines.extend(f"{index}. {title}" for index, title in enumerate(status["queued"], 1))
     if status.get("last_error"):
         lines.append("آخرین وضعیت خطا: " + status["last_error"])
-    await u.effective_message.reply_text("\\n".join(lines), reply_markup=rtmp_controls_markup())
+    await u.effective_message.reply_text("\n".join(lines), reply_markup=rtmp_controls_markup())
 
 
 async def rtmp_skip_cmd(u, ctx):
